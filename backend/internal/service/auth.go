@@ -38,6 +38,10 @@ const (
 	maxPasswordLen  = 128
 	maxEmailLen     = 254
 	jwtIssuer       = "url-shortener"
+
+	resetCooldownBase   = 60 * time.Second
+	resetCooldownMax    = 1 * time.Hour
+	resetAttemptsWindow = 24 * time.Hour
 )
 
 // UserRepo defines PostgreSQL user persistence operations needed by AuthService.
@@ -48,10 +52,12 @@ type UserRepo interface {
 	UpdatePassword(ctx context.Context, userID, passwordHash string) error
 }
 
-// ResetTokenStore defines Redis single-use password reset token operations.
+// ResetTokenStore defines Redis single-use password reset token and backoff operations.
 type ResetTokenStore interface {
 	Save(ctx context.Context, tokenHash, userID string, ttl time.Duration) error
 	Consume(ctx context.Context, tokenHash string) (string, error)
+	AllowSend(ctx context.Context, userID string, baseCooldown, maxCooldown, attemptsWindow time.Duration) (bool, time.Duration, error)
+	ClearCooldown(ctx context.Context, userID string) error
 }
 
 // PasswordResetMailer delivers password reset emails.
@@ -241,6 +247,15 @@ func (s *AuthService) ForgotPassword(ctx context.Context, email string) error {
 		return err
 	}
 
+	allowed, cooldown, err := s.resetTokens.AllowSend(ctx, user.ID, resetCooldownBase, resetCooldownMax, resetAttemptsWindow)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		s.logger.InfoContext(ctx, "password reset email throttled by exponential backoff")
+		return nil
+	}
+
 	rawToken, err := generateRefreshToken()
 	if err != nil {
 		return fmt.Errorf("generate password reset token: %w", err)
@@ -251,9 +266,13 @@ func (s *AuthService) ForgotPassword(ctx context.Context, email string) error {
 
 	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.baseURL, url.QueryEscape(rawToken))
 	if err := s.mailer.SendPasswordReset(ctx, user.Email, resetURL, s.resetTokenTTL); err != nil {
+		if clearErr := s.resetTokens.ClearCooldown(ctx, user.ID); clearErr != nil {
+			s.logger.WarnContext(ctx, "failed to clear password reset cooldown after smtp error", slog.Any("error", clearErr))
+		}
 		s.logger.ErrorContext(ctx, "failed to deliver password reset email", slog.Any("error", err))
 		return domain.ErrEmailSendFailed
 	}
+	s.logger.InfoContext(ctx, "password reset email sent", slog.Duration("next_cooldown", cooldown))
 	return nil
 }
 
@@ -286,6 +305,9 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 			return domain.ErrInvalidToken
 		}
 		return err
+	}
+	if err := s.resetTokens.ClearCooldown(ctx, userID); err != nil {
+		s.logger.WarnContext(ctx, "failed to clear password reset cooldown after reset", slog.Any("error", err))
 	}
 	return nil
 }

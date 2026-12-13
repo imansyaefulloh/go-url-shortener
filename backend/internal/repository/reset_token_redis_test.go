@@ -70,3 +70,53 @@ func TestResetTokenStore_Integration(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken for expired token, got %v", err)
 	}
 }
+
+func TestResetTokenStore_ExponentialBackoff_Integration(t *testing.T) {
+	client := setupResetTokenRedis(t)
+	store := repository.NewResetTokenStore(client)
+	ctx := context.Background()
+
+	userID := fmt.Sprintf("user-backoff-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_ = store.ClearCooldown(context.Background(), userID)
+	})
+
+	base := 50 * time.Millisecond
+	maxCooldown := 150 * time.Millisecond
+	window := 5 * time.Second
+
+	// Attempt 1: allowed with 50ms cooldown.
+	allowed, cd, err := store.AllowSend(ctx, userID, base, maxCooldown, window)
+	if err != nil || !allowed || cd != 50*time.Millisecond {
+		t.Fatalf("attempt 1 unexpected: allowed=%v cd=%v err=%v", allowed, cd, err)
+	}
+
+	// Immediate attempt 2: blocked.
+	allowed, _, err = store.AllowSend(ctx, userID, base, maxCooldown, window)
+	if err != nil || allowed {
+		t.Fatalf("expected immediate attempt 2 to be blocked: allowed=%v err=%v", allowed, err)
+	}
+
+	// After base cooldown expires, attempt 2 succeeds with doubled 100ms cooldown.
+	time.Sleep(70 * time.Millisecond)
+	allowed, cd, err = store.AllowSend(ctx, userID, base, maxCooldown, window)
+	if err != nil || !allowed || cd != 100*time.Millisecond {
+		t.Fatalf("attempt 2 after cooldown unexpected: allowed=%v cd=%v err=%v", allowed, cd, err)
+	}
+
+	// After 100ms cooldown expires, attempt 3 is capped at maxCooldown (150ms).
+	time.Sleep(120 * time.Millisecond)
+	allowed, cd, err = store.AllowSend(ctx, userID, base, maxCooldown, window)
+	if err != nil || !allowed || cd != 150*time.Millisecond {
+		t.Fatalf("attempt 3 after cooldown unexpected: allowed=%v cd=%v err=%v", allowed, cd, err)
+	}
+
+	// ClearCooldown resets attempts so next send is immediately allowed with base (50ms).
+	if err := store.ClearCooldown(ctx, userID); err != nil {
+		t.Fatalf("ClearCooldown failed: %v", err)
+	}
+	allowed, cd, err = store.AllowSend(ctx, userID, base, maxCooldown, window)
+	if err != nil || !allowed || cd != 50*time.Millisecond {
+		t.Fatalf("attempt after ClearCooldown unexpected: allowed=%v cd=%v err=%v", allowed, cd, err)
+	}
+}

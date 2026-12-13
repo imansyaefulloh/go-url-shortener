@@ -289,13 +289,21 @@ func TestAuthService_RefreshAndLogoutFailOpen(t *testing.T) {
 }
 
 type fakeResetTokenStore struct {
-	tokens     map[string]string
-	saveErr    error
-	consumeErr error
+	tokens      map[string]string
+	cooldowns   map[string]bool
+	attempts    map[string]int
+	saveErr     error
+	consumeErr  error
+	allowErr    error
+	clearErr    error
 }
 
 func newFakeResetTokenStore() *fakeResetTokenStore {
-	return &fakeResetTokenStore{tokens: make(map[string]string)}
+	return &fakeResetTokenStore{
+		tokens:    make(map[string]string),
+		cooldowns: make(map[string]bool),
+		attempts:  make(map[string]int),
+	}
 }
 
 func (s *fakeResetTokenStore) Save(_ context.Context, tokenHash, userID string, _ time.Duration) error {
@@ -316,6 +324,35 @@ func (s *fakeResetTokenStore) Consume(_ context.Context, tokenHash string) (stri
 	}
 	delete(s.tokens, tokenHash)
 	return userID, nil
+}
+
+func (s *fakeResetTokenStore) AllowSend(
+	_ context.Context,
+	userID string,
+	baseCooldown, maxCooldown, _ time.Duration,
+) (bool, time.Duration, error) {
+	if s.allowErr != nil {
+		return false, 0, s.allowErr
+	}
+	if s.cooldowns[userID] {
+		return false, 0, nil
+	}
+	s.attempts[userID]++
+	cd := baseCooldown << (s.attempts[userID] - 1)
+	if cd > maxCooldown {
+		cd = maxCooldown
+	}
+	s.cooldowns[userID] = true
+	return true, cd, nil
+}
+
+func (s *fakeResetTokenStore) ClearCooldown(_ context.Context, userID string) error {
+	if s.clearErr != nil {
+		return s.clearErr
+	}
+	delete(s.cooldowns, userID)
+	delete(s.attempts, userID)
+	return nil
 }
 
 type sentResetEmail struct {
@@ -380,6 +417,14 @@ func TestAuthService_ForgotAndResetPassword(t *testing.T) {
 	if len(mailer.sent) != 1 {
 		t.Fatalf("expected 1 email sent, got %d", len(mailer.sent))
 	}
+
+	// Immediate second ForgotPassword is throttled silently (returns nil, no second email).
+	if err := svc.ForgotPassword(ctx, "alice@example.com"); err != nil {
+		t.Fatalf("expected throttled ForgotPassword to return nil, got %v", err)
+	}
+	if len(mailer.sent) != 1 {
+		t.Fatalf("expected throttled ForgotPassword not to send a second email, got %d", len(mailer.sent))
+	}
 	const prefix = "http://localhost:8088/reset-password?token="
 	if !strings.HasPrefix(mailer.sent[0].resetURL, prefix) {
 		t.Fatalf("unexpected resetURL: %q", mailer.sent[0].resetURL)
@@ -410,5 +455,13 @@ func TestAuthService_ForgotAndResetPassword(t *testing.T) {
 	}
 	if _, err := svc.Login(ctx, "alice@example.com", "new-password-456"); err != nil {
 		t.Fatalf("expected new password to succeed, got %v", err)
+	}
+
+	// Completing ResetPassword cleared cooldown, so a subsequent ForgotPassword sends immediately.
+	if err := svc.ForgotPassword(ctx, "alice@example.com"); err != nil {
+		t.Fatalf("ForgotPassword after ResetPassword failed: %v", err)
+	}
+	if len(mailer.sent) != 2 {
+		t.Fatalf("expected 2 emails sent after cooldown reset, got %d", len(mailer.sent))
 	}
 }

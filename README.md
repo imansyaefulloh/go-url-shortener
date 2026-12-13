@@ -407,6 +407,8 @@ docker compose exec redis redis-cli INFO memory
 | `link:{code}` | Cached link JSON, `NOT_FOUND`, or `EXPIRED` sentinel | Up to `24h` (or remaining link TTL) / `60s` tombstone |
 | `session:{sha256}` | Hashed refresh token -> `user_id` | `7d` (rotated atomically on `/refresh`) |
 | `pwdreset:{sha256}` | Hashed password reset token -> `user_id` | `15m` (single-use, consumed atomically via `GETDEL`) |
+| `pwdreset:cooldown:{user_id}` | Active per-user email send cooldown (`1`) | Capped exponential backoff (`60s` → `2m` → `4m` → ... max `1h`) |
+| `pwdreset:attempts:{user_id}` | Password reset email send counter | `24h` window (cleared on successful reset or SMTP failure) |
 | `rl:{tier}:{identifier}` | Fixed-window rate-limit counter | `60s` |
 | `idem:{scope}:{key}` | Idempotency lock (`IN_PROGRESS:{hash}`) or cached `201` response | `30s` in-flight / `24h` completed |
 | `clicks:{link_id}` | Buffered write-behind click delta | Deleted atomically on 15s flush (`GETDEL`) |
