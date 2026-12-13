@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS idx_links_user_created;
+DROP TABLE IF EXISTS links;
+DROP TABLE IF EXISTS users;

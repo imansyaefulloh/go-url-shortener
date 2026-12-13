@@ -1,0 +1,15 @@
+# Environment & secrets
+.env
+.env.local
+*.pem
+
+# Dependencies & build outputs
+node_modules/
+frontend/dist/
+backend/api
+*.out
+cover.out
+
+# OS files
+.DS_Store
+Thumbs.db
