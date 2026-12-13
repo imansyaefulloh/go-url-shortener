@@ -147,10 +147,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 8: Implement User repository, Argon2id hashing (semaphore cap + timeout), JWT & Redis session cache
 **Description:** Build `UserRepository` (`Create`, `FindByEmail`, `FindByID` normalizing emails via `strings.ToLower(strings.TrimSpace(email))`) + `user_pg_test.go`, Argon2id password hashing (`19 MiB`, `t=2`, `p=1`, password `8–128` bytes, bounded by an in-process concurrency semaphore of `8` per replica with `2s` acquire timeout returning `domain.ErrServiceBusy`), 15m JWT access token signing/verification, and 7d opaque refresh token storage, atomic rotation (`GETDEL`/Lua; returning `domain.ErrSessionStoreUnavailable` on transient Redis errors), and revocation in Redis (`session:{sha256}`, failing open on `/logout` Redis errors with a warning log) + `session_redis_test.go`.
 **Acceptance criteria:**
-- [ ] Emails are normalized (`TrimSpace` + `ToLower`); passwords are never logged or returned; Argon2id concurrency is capped at `8` per replica (`2s` timeout → `domain.ErrServiceBusy`); duplicate emails return `domain.ErrEmailTaken`.
-- [ ] Refresh tokens are stored in Redis with 7d TTL, rotated atomically (`GETDEL`/Lua) on refresh (returning `domain.ErrSessionStoreUnavailable` on Redis error), and deleted on logout (failing open on transient Redis error).
+- [x] Emails are normalized (`TrimSpace` + `ToLower`); passwords are never logged or returned; Argon2id concurrency is capped at `8` per replica (`2s` timeout → `domain.ErrServiceBusy`); duplicate emails return `domain.ErrEmailTaken`.
+- [x] Refresh tokens are stored in Redis with 7d TTL, rotated atomically (`GETDEL`/Lua) on refresh (returning `domain.ErrSessionStoreUnavailable` on Redis error), and deleted on logout (failing open on transient Redis error).
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Tests pass: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/service/... ./internal/repository/...`
+- [x] Tests pass: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/service/... ./internal/repository/...`
 **Dependencies:** Task 2
 **Files likely touched:**
 - `backend/internal/repository/user_pg.go`
