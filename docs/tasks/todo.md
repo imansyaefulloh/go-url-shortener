@@ -181,10 +181,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 10: Implement Redis atomic Lua fixed-window Rate Limiter middleware
 **Description:** Implement an atomic Redis Lua **fixed-window** (`INCR` + `EXPIRE 60` on first hit) rate limiter middleware (fail-open on Redis error, logging warning) supporting 6 `.env`-configurable tiers (`RL_ANON_SHORTEN_RPM`, `RL_AUTH_SHORTEN_RPM`, `RL_REDIRECT_RPM`, `RL_AUTH_RPM` for `/login` & `/register`, `RL_AUTH_REFRESH_RPM` for `/refresh` & `/logout`, `RL_AUTH_MANAGE_RPM` per user ID for `GET /api/v1/links`, `GET /api/v1/links/{id}`, & `DELETE /api/v1/links/{id}`), keying IP tiers off `RealIP` (`X-Forwarded-For` + `TRUSTED_PROXY_CIDRS`), splitting `auth.go` into `AuthParse (Optional)` → `RateLimiter` → `AuthRejectInvalid` so invalid-JWT `401` attempts on `POST /api/v1/links` are rate-limited under `anon_shorten` before returning `401`, and emitting `X-RateLimit-*` + `Retry-After` headers and `429` JSON errors (always active, never bypassed; integration test `t.Fatal` if `REDIS_ADDR` unset).
 **Acceptance criteria:**
-- [ ] Exceeding any of the 6 tier limits returns `429 Too Many Requests` with `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After`; Redis failures fail-open without breaking redirects.
-- [ ] Rate limiter is always active (configured via `.env` RPM values, including `RL_AUTH_REFRESH_RPM` and `RL_AUTH_MANAGE_RPM`), rate-limits invalid-JWT `401`s on `POST /api/v1/links`, and works atomically across multiple backend replicas.
+- [x] Exceeding any of the 6 tier limits returns `429 Too Many Requests` with `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After`; Redis failures fail-open without breaking redirects.
+- [x] Rate limiter is always active (configured via `.env` RPM values, including `RL_AUTH_REFRESH_RPM` and `RL_AUTH_MANAGE_RPM`), rate-limits invalid-JWT `401`s on `POST /api/v1/links`, and works atomically across multiple backend replicas.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Unit & Redis integration tests pass: `docker run --rm --network url-shortener-net -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration -cover ./internal/middleware/...`
+- [x] Unit & Redis integration tests pass: `docker run --rm --network url-shortener-net -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration -cover ./internal/middleware/...`
 **Dependencies:** Task 9
 **Files likely touched:**
 - `backend/internal/middleware/auth.go`

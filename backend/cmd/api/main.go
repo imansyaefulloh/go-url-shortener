@@ -145,6 +145,15 @@ func main() {
 	linkHandler := handler.NewLinkHandler(linkSvc, cfg.BaseURL, logger)
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
 
+	rateLimiter := middleware.NewRateLimiter(redisClient, middleware.RateLimitConfig{
+		AnonShortenRPM: cfg.RLAnonShortenRPM,
+		AuthShortenRPM: cfg.RLAuthShortenRPM,
+		RedirectRPM:    cfg.RLRedirectRPM,
+		AuthRPM:        cfg.RLAuthRPM,
+		AuthRefreshRPM: cfg.RLAuthRefreshRPM,
+		AuthManageRPM:  cfg.RLAuthManageRPM,
+	}, domain.NopMetrics{}, logger)
+
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP(cfg.TrustedProxyCIDRs))
@@ -156,20 +165,26 @@ func main() {
 	r.Get("/healthz", healthHandler.Healthz)
 	r.Get("/readyz", healthHandler.Readyz)
 
-	r.Post("/api/v1/auth/register", authHandler.Register)
-	r.Post("/api/v1/auth/login", authHandler.Login)
-	r.Post("/api/v1/auth/refresh", authHandler.Refresh)
-	r.Post("/api/v1/auth/logout", authHandler.Logout)
+	r.With(rateLimiter.LimitByIP("auth", cfg.RLAuthRPM)).Post("/api/v1/auth/register", authHandler.Register)
+	r.With(rateLimiter.LimitByIP("auth", cfg.RLAuthRPM)).Post("/api/v1/auth/login", authHandler.Login)
+	r.With(rateLimiter.LimitByIP("auth_refresh", cfg.RLAuthRefreshRPM)).Post("/api/v1/auth/refresh", authHandler.Refresh)
+	r.With(rateLimiter.LimitByIP("auth_refresh", cfg.RLAuthRefreshRPM)).Post("/api/v1/auth/logout", authHandler.Logout)
 
-	r.With(middleware.OptionalAuth(authSvc)).Post("/api/v1/links", linkHandler.Create)
+	r.With(
+		middleware.AuthParse(authSvc),
+		rateLimiter.LimitShorten(),
+		middleware.AuthRejectInvalid,
+	).Post("/api/v1/links", linkHandler.Create)
+
 	r.Group(func(pr chi.Router) {
 		pr.Use(middleware.RequireAuth(authSvc))
+		pr.Use(rateLimiter.LimitByUser("auth_manage", cfg.RLAuthManageRPM))
 		pr.Get("/api/v1/links", linkHandler.List)
 		pr.Get("/api/v1/links/{id}", linkHandler.Get)
 		pr.Delete("/api/v1/links/{id}", linkHandler.Delete)
 	})
 
-	r.Get("/{code}", linkHandler.Redirect)
+	r.With(rateLimiter.LimitByIP("redirect", cfg.RLRedirectRPM)).Get("/{code}", linkHandler.Redirect)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
