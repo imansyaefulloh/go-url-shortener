@@ -356,18 +356,74 @@ When finished, restore default rate limits:
 docker compose up -d --scale backend=2
 ```
 
-### 3. Watching Live Metrics & Logs in Grafana
+### 3. Watching Live Metrics & Logs in Grafana & Prometheus
 
-1. Open `http://localhost:3000` (default: `admin` / `localdev`).
-2. Navigate to **Dashboards -> URL Shortener Observability**.
-3. Observe live panels during the ramp:
-   - **Request Rate (RPS)** & **Active Virtual Users (`k6_vus`)**
-   - **Redirect Latency (`p50`, `p95`, `p99`)**
-   - **Redis Cache Hit Ratio** (`redirect_cache_total`)
-   - **Rate-Limit Rejections (`429`)** (`rate_limit_rejected_total`)
-   - **Idempotency Replays** (`idempotency_replay_total`)
-   - **Write-Behind Click Lag (`max(click_flush_lag_seconds)`)** & **Dropped Clicks (`click_events_dropped_total`)**
-   - **PostgreSQL Pool Stats (`pgxpool_*`)** & **Backend Logs (Loki)** filterable by `request_id`
+- **Grafana (`http://localhost:3000`):**
+  1. Log in (default: `admin` / `localdev`). Grafana opens on its Home page, not the dashboard.
+  2. Navigate to **Dashboards -> URL Shortener -> URL Shortener Observability**, or open it directly at `http://localhost:3000/d/url-shortener-overview/url-shortener-observability` (auto-refreshes every `5s`).
+  3. Observe live panels during traffic or `k6` runs:
+     - **Request Rate (RPS)** & **Active k6 VUs (`k6_vus`)**
+     - **HTTP Latency Percentiles (`p50`, `p95`, `p99`)**
+     - **Redirect Cache Hit Ratio** (`redirect_cache_total`)
+     - **Rate Limit Rejections (`429/s`)** (`rate_limit_rejected_total`)
+     - **Idempotency Replays (`5m`)** (`idempotency_replay_total`)
+     - **Click Flush Lag (`max(click_flush_lag_seconds)`)** & **Click Events Dropped (`5m`)** (`click_events_dropped_total`)
+     - **PostgreSQL `pgxpool` Connections** (`pgxpool_*`) & **Backend Structured Logs** (Loki, filterable by `request_id`)
+  4. **Why some panels show "No data" when idle:** `Active k6 VUs` only populates while `k6` is running; `Rate Limit Rejections`, `Idempotency Replays`, and `Click Events Dropped` only appear when those events occur; and `rate(...[1m])` panels (RPS / Latency) drop back to `0` 1 minute after manual clicks stop.
+
+- **Prometheus (`http://localhost:9090`):**
+  1. Prometheus starts with an empty query bar (it is a query engine, not a dashboard).
+  2. Paste a PromQL query into the **Expression** box — e.g. `http_requests_total`, `redirect_cache_total`, or `pgxpool_total_conns` — click **Execute**, and switch to the **Graph** tab to view the chart.
+  3. Check **Status -> Target health** (`http://localhost:9090/targets`) to verify all `backend` replicas are `UP`.
+
+---
+
+## Inspecting Redis
+
+Use `redis-cli` inside the running `redis` container to inspect cached redirects, active sessions, rate-limit windows, idempotency locks, and buffered click counts.
+
+### Interactive Shell & Health Check
+
+```bash
+# Open an interactive redis-cli prompt
+docker compose exec redis redis-cli
+
+# Quick one-off checks
+docker compose exec redis redis-cli PING
+docker compose exec redis redis-cli DBSIZE
+docker compose exec redis redis-cli INFO memory
+```
+
+### Key Patterns
+
+| Key Pattern | Purpose | TTL / Lifecycle |
+| --- | --- | --- |
+| `link:{code}` | Cached link JSON, `NOT_FOUND`, or `EXPIRED` sentinel | Up to `24h` (or remaining link TTL) / `60s` tombstone |
+| `session:{sha256}` | Hashed refresh token -> `user_id` | `7d` (rotated atomically on `/refresh`) |
+| `rl:{tier}:{identifier}` | Fixed-window rate-limit counter | `60s` |
+| `idem:{scope}:{key}` | Idempotency lock (`IN_PROGRESS:{hash}`) or cached `201` response | `30s` in-flight / `24h` completed |
+| `clicks:{link_id}` | Buffered write-behind click delta | Deleted atomically on 15s flush (`GETDEL`) |
+| `clicks:dirty` | Sorted set (`ZSET`) of `link_id`s awaiting flush (score = Unix timestamp) | Popped in batches of `500` every `15s` (`ZPOPMIN`) |
+
+### Useful Inspection Commands
+
+```bash
+# Scan keys safely without blocking Redis (replace pattern as needed)
+docker compose exec redis redis-cli --scan --pattern "link:*"
+docker compose exec redis redis-cli --scan --pattern "rl:*"
+docker compose exec redis redis-cli --scan --pattern "idem:*"
+
+# Inspect a cached short code and its remaining TTL (seconds)
+docker compose exec redis redis-cli GET "link:YOUR_CODE"
+docker compose exec redis redis-cli TTL "link:YOUR_CODE"
+
+# Inspect pending write-behind clicks before the 15s PostgreSQL flush
+docker compose exec redis redis-cli ZRANGE clicks:dirty 0 -1 WITHSCORES
+docker compose exec redis redis-cli GET "clicks:YOUR_LINK_UUID"
+
+# Stream live Redis commands in real time (dev/debugging only — avoid leaving enabled in production)
+docker compose exec redis redis-cli MONITOR
+```
 
 ---
 
