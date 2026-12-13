@@ -1,0 +1,388 @@
+# URL Shortener
+
+A decoupled, horizontally scalable full-stack URL shortener built with **Go**, **React (Vite + TypeScript + Tailwind CSS)**, **PostgreSQL 16**, **Redis 7**, **Nginx**, and a full **Prometheus + Loki + Grafana Alloy + Grafana** observability stack.
+
+Designed for single-developer maintainability and high-throughput redirect workloads on a 2 vCPU / 8 GB RAM VPS.
+
+---
+
+## System Design Highlights
+
+- **Decoupled Architecture:** Standalone Go API (`backend/`) and React SPA (`frontend/`) served behind an Nginx 1.29 edge container (`infra/nginx/edge.conf.template`).
+- **Cache-Aside + Negative Caching + `singleflight`:** Redirects (`GET /{code}`) hit Redis first (`link:{code}`), cache missing/expired tombstones (`NOT_FOUND` / `EXPIRED`), and coalesce concurrent cache misses per replica with `singleflight` + `context.WithoutCancel`.
+- **Write-Behind Click Counting & 3-Stage Graceful Shutdown:** Redirects push click events non-blockingly to a bounded channel (`10,000` capacity, `4` batching workers) into Redis (`clicks:{link_id}` + `clicks:dirty`). A 15s `ClickFlusher` runs an atomic Lua `ZPOPMIN` + `GETDEL` script and sorts IDs before batch-updating PostgreSQL. On `SIGTERM`/`SIGINT`, `backend` executes a 3-stage drain (`15s` HTTP drain -> `3s` channel/worker drain -> `7s` `DrainClicks`) within `stop_grace_period: 30s`.
+- **Atomic Lua Fixed-Window Rate Limiting (6 Tiers):** Redis Lua `INCR` + `EXPIRE 60` across `anon_shorten`, `auth_shorten`, `redirect`, `auth`, `auth_refresh`, and `auth_manage`, with `TRUSTED_PROXY_CIDRS`-validated `X-Forwarded-For` extraction and fail-open behavior on Redis outages.
+- **Redis-Backed Idempotency (`Idempotency-Key`):** `POST /api/v1/links` supports `SET NX` in-flight locking (`30s` TTL), `409` on concurrent duplicates, `422` on payload SHA-256 mismatch, and `24h` replay of `201 Created` responses.
+- **Authentication & Session Rotation:** Argon2id password hashing (capped by a per-replica concurrency semaphore of `8`), `15m` HS256 JWT access tokens in memory, and `7d` opaque refresh tokens in `HttpOnly; SameSite=Lax` cookies with atomic Redis Lua rotation (`session:{sha256}`).
+- **Horizontal Scaling:** Run `--scale backend=2` (or more) with zero port conflicts; Nginx uses `resolver 127.0.0.11` and `upstream backend_pool { zone ...; server backend:8080 resolve; keepalive 64; }`, while Prometheus scrapes all replicas via `dns_sd_configs` on internal `:9091/metrics`.
+- **Production Observability:** OpenTelemetry Go SDK -> Prometheus (`:9091/metrics` + `k6` remote-write), structured `slog` JSON logs -> Grafana Alloy -> Loki (`168h` retention), and a pre-provisioned **URL Shortener Observability** Grafana dashboard.
+
+---
+
+## Architecture & Project Structure
+
+```text
+Client
+  │
+  ▼ (Prod: Host Nginx TLS -> 127.0.0.1:8088 | Dev: http://localhost:8088)
+Nginx Edge (frontend/Dockerfile + infra/nginx/edge.conf.template)
+  ├── /, /login, /register, /dashboard, /assets/*  ──▶ Static React SPA (dist/)
+  ├── = /metrics                                   ──▶ 404 (blocked at edge)
+  └── /api/*, /healthz, /readyz, /{code}           ──▶ upstream backend_pool (backend:8080)
+                                                         ├── Redis 7 (cache, sessions, rate limit, idempotency, click buffer)
+                                                         ├── PostgreSQL 16 (users, links, click_count)
+                                                         └── :9091/metrics (internal) ──▶ Prometheus ──▶ Grafana (:3000)
+                                                                                             ▲
+                                                     Docker JSON stdout ──▶ Grafana Alloy ──▶ Loki
+```
+
+```text
+.
+├── backend/                    # Go 1.25 API service (cmd/api, internal/{config,domain,handler,middleware,observability,repository,service}, migrations/)
+├── frontend/                   # Vite 6 + React 19 + TypeScript + Tailwind CSS v4 SPA + multi-stage Nginx Dockerfile
+├── infra/
+│   ├── alloy/                  # Grafana Alloy Docker log shipping config
+│   ├── grafana/provisioning/   # Pre-provisioned Prometheus/Loki datasources & URL Shortener dashboard
+│   ├── loadtest/               # k6 stepped stress-test script (stress-ramp.js)
+│   ├── loki/                   # Loki 168h retention + TSDB config
+│   ├── nginx/                  # Compose edge template (edge.conf.template) & VPS host example (vps-host.conf.example)
+│   └── prometheus/             # Prometheus dns_sd_configs scrape config
+├── docs/                       # SPEC.md and task breakdown (docs/tasks/)
+├── docker-compose.yml          # Base local stack (all 9 services + migrate init-container)
+├── docker-compose.prod.yml     # Production overrides (ports !reset, required secrets, GOMEMLIMIT, mem_limit)
+├── docker-compose.loadtest.yml # Load-test overrides (high RL_REDIRECT_RPM & RL_ANON_SHORTEN_RPM)
+└── .env.example                # Shared environment variable template
+```
+
+---
+
+## Prerequisites
+
+- **Docker** and **Docker Compose v2.24+** (required for `ports: !reset []` in `docker-compose.prod.yml`)
+- **Node.js 22+** and **npm** *(optional — only needed if running the Vite dev server locally outside Docker)*
+
+---
+
+## Local Development Setup
+
+### Option 1: Full Docker Stack (Recommended / One-Command)
+
+From a fresh clone, `docker-compose.yml` provides local dev defaults for every variable (no `.env` file required, though you can copy `.env.example` to `.env` to customize):
+
+```bash
+# Single backend instance
+docker compose up -d --build
+
+# Or horizontally scaled (2 backend replicas behind Nginx)
+docker compose up -d --build --scale backend=2
+```
+
+Wait for `migrate` to exit `0` and `backend` + `nginx` to start, then access:
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| **App & Shortener Edge** | `http://localhost:8088` | React SPA + `/api/*` + `/{code}` |
+| **Grafana** | `http://localhost:3000` | Default login: `admin` / `localdev` |
+| **Prometheus** | `http://localhost:9090` | Targets & remote-write receiver |
+| **PostgreSQL 16** | `127.0.0.1:5432` | User/Pass/DB: `postgres`/`postgres`/`urlshortener` |
+| **Redis 7** | `127.0.0.1:6379` | AOF persistence enabled (`everysec`) |
+
+Verify health and readiness:
+
+```bash
+curl -i http://localhost:8088/healthz
+curl -i http://localhost:8088/readyz
+```
+
+### Option 2: Frontend Hot Reload (Vite HMR)
+
+When developing the React UI, run Postgres, Redis, Migrate, and Backend in Docker on `127.0.0.1:8080`, and run Vite locally on `http://localhost:5173` (which proxies `/api` to `127.0.0.1:8080`):
+
+1. Start the backend on host port `8080` with `BASE_URL` pointing to `http://localhost:8080`:
+
+   ```bash
+   docker compose up -d postgres redis migrate
+   docker compose build backend
+   docker compose run --rm -p 127.0.0.1:8080:8080 -e BASE_URL="http://localhost:8080" backend
+   ```
+
+2. In a second terminal, start Vite:
+
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+3. Open `http://localhost:5173`.
+
+### Running Tests, Linters & Migrations
+
+All Go builds, tests, and linters run inside Linux containers (`golang:1.25-bookworm` and `golangci/golangci-lint:v2.5.0`) attached to `url-shortener-net`:
+
+**PowerShell 5.1 (Windows):**
+
+```powershell
+# Ensure postgres & redis are running
+docker compose up -d postgres redis migrate
+
+# Backend linter
+docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...
+
+# Backend unit + integration tests with race detector
+docker run --rm --network url-shortener-net `
+  -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" `
+  -e REDIS_ADDR="redis:6379" `
+  -v "${PWD}\backend:/app" -w /app `
+  golang:1.25-bookworm go test -race -tags=integration ./...
+
+# Frontend tests, lint, and production build
+Set-Location frontend; npm test -- --run; npm run lint; npm run build; Set-Location ..
+```
+
+**Bash (Linux / macOS):**
+
+```bash
+docker compose up -d postgres redis migrate
+
+docker run --rm -v "${PWD}/backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...
+
+docker run --rm --network url-shortener-net \
+  -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" \
+  -e REDIS_ADDR="redis:6379" \
+  -v "${PWD}/backend:/app" -w /app \
+  golang:1.25-bookworm go test -race -tags=integration ./...
+
+(cd frontend && npm test -- --run && npm run lint && npm run build)
+```
+
+**Manual SQL Migration Rollback / Re-apply:**
+
+```bash
+docker compose run --rm migrate -path /migrations -database "postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" down 1
+docker compose run --rm migrate -path /migrations -database "postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" up
+```
+
+---
+
+## Environment Variables Reference
+
+Copy `.env.example` to `.env` for custom local or production settings (`.env` is gitignored — never commit real credentials).
+
+| Variable | Dev Default (`docker-compose.yml`) | Production Requirement (`docker-compose.prod.yml`) |
+| --- | --- | --- |
+| `APP_ENV` | `development` | Forced to `production` |
+| `BASE_URL` | `http://localhost:8088` | Set to `https://<your-domain>` |
+| `PORT` / `METRICS_PORT` | `8080` / `9091` | `8080` / `9091` (internal only) |
+| `POSTGRES_USER` / `POSTGRES_DB` | `postgres` / `urlshortener` | Customize as needed |
+| `POSTGRES_PASSWORD` | `postgres` | **Required** (`:?`) |
+| `DATABASE_URL` | `postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable` | **Required** (`:?`); URL-encode special characters in password |
+| `REDIS_ADDR` | `redis:6379` | `redis:6379` |
+| `COOKIE_SECURE` | `false` | Forced to `"true"` |
+| `JWT_SECRET` | `dev-insecure-jwt-secret-change-in-prod` | **Required** (`:?`), must be `>= 32` bytes and non-default |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,http://localhost:8088` | Set to `https://<your-domain>` |
+| `TRUSTED_PROXY_CIDRS` | `127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16` | Keep Docker/loopback CIDRs |
+| `RL_ANON_SHORTEN_RPM` | `10` | Requests/min per IP |
+| `RL_AUTH_SHORTEN_RPM` | `60` | Requests/min per user |
+| `RL_REDIRECT_RPM` | `120` | Requests/min per IP |
+| `RL_AUTH_RPM` | `10` | Requests/min per IP (`/login`, `/register`) |
+| `RL_AUTH_REFRESH_RPM` | `60` | Requests/min per IP (`/refresh`, `/logout`) |
+| `RL_AUTH_MANAGE_RPM` | `120` | Requests/min per user (`GET`/`DELETE /api/v1/links*`) |
+| `GF_SECURITY_ADMIN_USER` | `admin` | **Required** (`:?`) |
+| `GF_SECURITY_ADMIN_PASSWORD` | `localdev` | **Required** (`:?`) |
+| `GF_AUTH_ANONYMOUS_ENABLED` | `false` | Keep `false` (login required) or `true` for public read-only Viewer |
+
+---
+
+## Production Deployment (Linux VPS + Host Nginx + Certbot TLS)
+
+This setup targets a 2 vCPU / 8 GB RAM Linux VPS running an existing host Nginx with Certbot TLS.
+
+### 1. Configure Production `.env`
+
+```bash
+git clone <your-repo-url> url-shortener
+cd url-shortener
+cp .env.example .env
+```
+
+Generate strong secrets and update `.env`:
+
+```bash
+# Example secret generation
+openssl rand -hex 32   # Use for JWT_SECRET (>= 32 bytes)
+openssl rand -hex 24   # Use for POSTGRES_PASSWORD and GF_SECURITY_ADMIN_PASSWORD
+```
+
+Ensure `.env` sets:
+
+```env
+BASE_URL=https://short.example.com
+CORS_ALLOWED_ORIGINS=https://short.example.com
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=<strong-pg-password>
+POSTGRES_DB=urlshortener
+DATABASE_URL=postgres://postgres:<url-encoded-pg-password>@postgres:5432/urlshortener?sslmode=disable
+JWT_SECRET=<strong-jwt-secret-min-32-chars>
+GF_SECURITY_ADMIN_USER=<admin-user>
+GF_SECURITY_ADMIN_PASSWORD=<strong-grafana-password>
+GF_AUTH_ANONYMOUS_ENABLED=false
+```
+
+### 2. Validate & Start the Production Stack
+
+```bash
+# Validate merged compose configuration (fails if required secrets are missing)
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+
+# Build and start with 2 backend replicas
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --scale backend=2
+```
+
+What `docker-compose.prod.yml` enforces:
+- Removes host port bindings (`ports: !reset []`) from `postgres`, `redis`, and `prometheus` so only `nginx` (`127.0.0.1:8088`) and `grafana` (`127.0.0.1:3000`) bind to loopback.
+- Forces `APP_ENV=production`, `COOKIE_SECURE=true`, and `GOMEMLIMIT=300MiB` on `backend`.
+- Sets `NGINX_XFF_HEADER="$$proxy_add_x_forwarded_for"` on the Compose Nginx edge so it preserves the real client IP passed by your host Nginx.
+- Applies container memory limits (`backend: 384m`, `postgres: 512m`, `redis: 256m`, `nginx: 64m`, `prometheus: 256m`, `loki: 256m`, `alloy: 128m`, `grafana: 256m`), keeping idle usage well under 2 GB.
+
+### 3. Configure Host Nginx & Certbot TLS
+
+Use `infra/nginx/vps-host.conf.example` as your starting point:
+
+```bash
+sudo cp infra/nginx/vps-host.conf.example /etc/nginx/sites-available/url-shortener.conf
+# Edit server_name values (e.g., short.example.com and grafana.short.example.com)
+sudo nano /etc/nginx/sites-available/url-shortener.conf
+
+sudo ln -s /etc/nginx/sites-available/url-shortener.conf /etc/nginx/sites-enabled/url-shortener.conf
+sudo nginx -t && sudo systemctl reload nginx
+
+# Provision TLS certificates
+sudo certbot --nginx -d short.example.com -d grafana.short.example.com
+sudo systemctl status certbot.timer
+```
+
+> **Note:** `infra/nginx/vps-host.conf.example` sets `proxy_set_header X-Forwarded-For $remote_addr;` (overwriting any spoofed client `X-Forwarded-For` header at the outer perimeter) and configures `proxy_buffer_size 16k` for long `Location` headers.
+
+---
+
+## Load Testing with `k6` & Live Observability
+
+The load-test suite (`infra/loadtest/stress-ramp.js`) runs `grafana/k6` on `url-shortener-net` against `http://nginx:80` and streams `k6_vus` + HTTP metrics directly to Prometheus (`--out experimental-prometheus-rw`).
+
+Each run:
+1. Executes `setup()` with a fresh `Idempotency-Key` (`POST /api/v1/links` twice) to verify `201` replay and increment `idempotency_replay_total`.
+2. Seeds links (`2` in `MODE=ratelimit`, `100` in `MODE=throughput`) and warms Redis.
+3. Fires `TARGET_REQUESTS` (`GET /{code}` with `redirects: 0`, capped at `MAX_VUS=50`) and asserts `X-Cache: HIT` ratios and latency thresholds.
+
+### 1. Rate-Limit Verification (`MODE=ratelimit`)
+
+Run against the **default** stack (`RL_REDIRECT_RPM=120`) to trigger HTTP `429` spikes in Grafana:
+
+**PowerShell 5.1:**
+
+```powershell
+docker compose up -d --scale backend=2
+docker run --rm --network url-shortener-net `
+  -e BASE_URL="http://nginx:80" `
+  -e K6_PROMETHEUS_RW_SERVER_URL="http://prometheus:9090/api/v1/write" `
+  -e MODE=ratelimit `
+  -e TARGET_REQUESTS=300 `
+  -v "${PWD}\infra\loadtest:/scripts" `
+  grafana/k6 run --out experimental-prometheus-rw /scripts/stress-ramp.js
+```
+
+**Bash:**
+
+```bash
+docker compose up -d --scale backend=2
+docker run --rm --network url-shortener-net \
+  -e BASE_URL="http://nginx:80" \
+  -e K6_PROMETHEUS_RW_SERVER_URL="http://prometheus:9090/api/v1/write" \
+  -e MODE=ratelimit \
+  -e TARGET_REQUESTS=300 \
+  -v "${PWD}/infra/loadtest:/scripts" \
+  grafana/k6 run --out experimental-prometheus-rw /scripts/stress-ramp.js
+```
+
+### 2. Max-Throughput Stepped Ramp (`1` -> `1,000,000` Requests)
+
+Start the stack with `docker-compose.loadtest.yml` (which raises `RL_REDIRECT_RPM=10000000` and `RL_ANON_SHORTEN_RPM=10000` so the rate-limiter middleware stays active without throttling the benchmark):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d --scale backend=2
+```
+
+Run a single target (e.g. `100000` or `1000000`) or step through `1, 10, 100, 1000, 10000, 100000, 1000000`:
+
+**PowerShell 5.1 (Stepped Ramp):**
+
+```powershell
+foreach ($n in @(1, 10, 100, 1000, 10000, 100000, 1000000)) {
+  Write-Host "=== Running TARGET_REQUESTS=$n ==="
+  docker run --rm --network url-shortener-net `
+    -e BASE_URL="http://nginx:80" `
+    -e K6_PROMETHEUS_RW_SERVER_URL="http://prometheus:9090/api/v1/write" `
+    -e MODE=throughput `
+    -e TARGET_REQUESTS="$n" `
+    -v "${PWD}\infra\loadtest:/scripts" `
+    grafana/k6 run --out experimental-prometheus-rw /scripts/stress-ramp.js
+}
+```
+
+**Bash (Stepped Ramp):**
+
+```bash
+for n in 1 10 100 1000 10000 100000 1000000; do
+  echo "=== Running TARGET_REQUESTS=$n ==="
+  docker run --rm --network url-shortener-net \
+    -e BASE_URL="http://nginx:80" \
+    -e K6_PROMETHEUS_RW_SERVER_URL="http://prometheus:9090/api/v1/write" \
+    -e MODE=throughput \
+    -e TARGET_REQUESTS="$n" \
+    -v "${PWD}/infra/loadtest:/scripts" \
+    grafana/k6 run --out experimental-prometheus-rw /scripts/stress-ramp.js
+done
+```
+
+Expected `MODE=throughput` thresholds:
+- `http_req_duration{name:GET /{code}}` `p(95) < 20ms`
+- `redirect_cache_hit` `rate > 0.90`
+- `http_req_failed` `rate < 0.01`
+
+When finished, restore default rate limits:
+
+```bash
+docker compose up -d --scale backend=2
+```
+
+### 3. Watching Live Metrics & Logs in Grafana
+
+1. Open `http://localhost:3000` (default: `admin` / `localdev`).
+2. Navigate to **Dashboards -> URL Shortener Observability**.
+3. Observe live panels during the ramp:
+   - **Request Rate (RPS)** & **Active Virtual Users (`k6_vus`)**
+   - **Redirect Latency (`p50`, `p95`, `p99`)**
+   - **Redis Cache Hit Ratio** (`redirect_cache_total`)
+   - **Rate-Limit Rejections (`429`)** (`rate_limit_rejected_total`)
+   - **Idempotency Replays** (`idempotency_replay_total`)
+   - **Write-Behind Click Lag (`max(click_flush_lag_seconds)`)** & **Dropped Clicks (`click_events_dropped_total`)**
+   - **PostgreSQL Pool Stats (`pgxpool_*`)** & **Backend Logs (Loki)** filterable by `request_id`
+
+---
+
+## API Reference
+
+| Method | Path | Auth | Rate-Limit Tier | Description |
+| --- | --- | --- | --- | --- |
+| `GET` | `/healthz` | Public | — | Liveness check (`200 OK`) |
+| `GET` | `/readyz` | Public | — | Readiness check (pings Postgres & Redis; `200` / `503`) |
+| `POST` | `/api/v1/auth/register` | Public | `auth` (IP) | Register user, returns access JWT + sets `HttpOnly` refresh cookie |
+| `POST` | `/api/v1/auth/login` | Public | `auth` (IP) | Log in, returns access JWT + sets `HttpOnly` refresh cookie |
+| `POST` | `/api/v1/auth/refresh` | Cookie | `auth_refresh` (IP) | Rotate refresh cookie, returns new access JWT |
+| `POST` | `/api/v1/auth/logout` | Cookie | `auth_refresh` (IP) | Revoke Redis session & clear refresh cookie (`204`) |
+| `POST` | `/api/v1/links` | Optional | `anon_shorten` (IP) / `auth_shorten` (User) | Shorten URL (`Idempotency-Key` supported; custom alias & `expires_at` require auth) |
+| `GET` | `/api/v1/links` | Required | `auth_manage` (User) | List authenticated user's links (`?limit=20&offset=0`) |
+| `GET` | `/api/v1/links/{id}` | Required | `auth_manage` (User) | Get link details for owner |
+| `DELETE` | `/api/v1/links/{id}` | Required | `auth_manage` (User) | Soft-delete link + invalidate Redis cache (`204`) |
+| `GET` | `/{code}` | Public | `redirect` (IP) | Redirect (`302`, `X-Cache: HIT\|MISS\|NEGATIVE`, `410` expired, `404` missing) |
