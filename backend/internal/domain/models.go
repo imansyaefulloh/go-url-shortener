@@ -8,6 +8,12 @@ type User struct {
 	Email        string
 	PasswordHash string
 	CreatedAt    time.Time
+	VerifiedAt   *time.Time
+}
+
+// IsVerified reports whether the user's email address has been verified.
+func (u *User) IsVerified() bool {
+	return u.VerifiedAt != nil
 }
 
 // Link represents a shortened URL record.

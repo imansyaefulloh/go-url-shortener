@@ -272,8 +272,8 @@ async function request<T>(
 }
 
 export const apiClient = {
-  async register(email: string, password: string): Promise<ApiResult<AuthResponse>> {
-    const res = await request<AuthResponse>(
+  async register(email: string, password: string): Promise<ApiResult<MessageResponse>> {
+    return request<MessageResponse>(
       '/api/v1/auth/register',
       {
         method: 'POST',
@@ -282,10 +282,34 @@ export const apiClient = {
       },
       { retryOn401: false },
     );
+  },
+
+  async verifyEmail(token: string): Promise<ApiResult<AuthResponse>> {
+    const res = await request<AuthResponse>(
+      '/api/v1/auth/verify-email',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      },
+      { retryOn401: false },
+    );
     if (res.ok) {
       applyAuthSuccess(res.data, true);
     }
     return res;
+  },
+
+  async resendVerification(email: string): Promise<ApiResult<MessageResponse>> {
+    return request<MessageResponse>(
+      '/api/v1/auth/resend-verification',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      },
+      { retryOn401: false },
+    );
   },
 
   async login(email: string, password: string): Promise<ApiResult<AuthResponse>> {

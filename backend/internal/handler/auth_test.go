@@ -22,19 +22,35 @@ import (
 )
 
 type stubAuthService struct {
-	registerFn       func(ctx context.Context, email, password string) (*service.AuthResult, error)
-	loginFn          func(ctx context.Context, email, password string) (*service.AuthResult, error)
-	refreshFn        func(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
-	logoutFn         func(ctx context.Context, rawRefreshToken string) error
-	forgotPasswordFn func(ctx context.Context, email string) error
-	resetPasswordFn  func(ctx context.Context, rawToken, newPassword string) error
+	registerFn           func(ctx context.Context, email, password string) error
+	verifyEmailFn        func(ctx context.Context, rawToken string) (*service.AuthResult, error)
+	resendVerificationFn func(ctx context.Context, email string) error
+	loginFn              func(ctx context.Context, email, password string) (*service.AuthResult, error)
+	refreshFn            func(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
+	logoutFn             func(ctx context.Context, rawRefreshToken string) error
+	forgotPasswordFn     func(ctx context.Context, email string) error
+	resetPasswordFn      func(ctx context.Context, rawToken, newPassword string) error
 }
 
-func (s *stubAuthService) Register(ctx context.Context, email, password string) (*service.AuthResult, error) {
+func (s *stubAuthService) Register(ctx context.Context, email, password string) error {
 	if s.registerFn != nil {
 		return s.registerFn(ctx, email, password)
 	}
-	return nil, errors.New("unexpected Register call")
+	return errors.New("unexpected Register call")
+}
+
+func (s *stubAuthService) VerifyEmail(ctx context.Context, rawToken string) (*service.AuthResult, error) {
+	if s.verifyEmailFn != nil {
+		return s.verifyEmailFn(ctx, rawToken)
+	}
+	return nil, errors.New("unexpected VerifyEmail call")
+}
+
+func (s *stubAuthService) ResendVerification(ctx context.Context, email string) error {
+	if s.resendVerificationFn != nil {
+		return s.resendVerificationFn(ctx, email)
+	}
+	return errors.New("unexpected ResendVerification call")
 }
 
 func (s *stubAuthService) Login(ctx context.Context, email, password string) (*service.AuthResult, error) {
@@ -99,6 +115,8 @@ func TestAuthHandler(t *testing.T) {
 		r.Use(middleware.RequestID)
 		r.Use(middleware.BodySizeLimit(middleware.MaxBodyBytes))
 		r.Post("/api/v1/auth/register", h.Register)
+		r.Post("/api/v1/auth/verify-email", h.VerifyEmail)
+		r.Post("/api/v1/auth/resend-verification", h.ResendVerification)
 		r.Post("/api/v1/auth/login", h.Login)
 		r.Post("/api/v1/auth/refresh", h.Refresh)
 		r.Post("/api/v1/auth/logout", h.Logout)
@@ -107,17 +125,13 @@ func TestAuthHandler(t *testing.T) {
 		return r
 	}
 
-	t.Run("register returns 201 with access_token and HttpOnly refresh cookie", func(t *testing.T) {
+	t.Run("register returns 201 with verification message and no refresh cookie", func(t *testing.T) {
 		router := newRouter(&stubAuthService{
-			registerFn: func(_ context.Context, email, password string) (*service.AuthResult, error) {
+			registerFn: func(_ context.Context, email, password string) error {
 				if email != "alice@example.com" || password != "password123" {
 					t.Fatalf("unexpected credentials: %q", email)
 				}
-				return &service.AuthResult{
-					AccessToken:  "jwt-access-1",
-					RefreshToken: "raw-refresh-1",
-					User:         service.AuthUser{ID: "u-1", Email: "alice@example.com"},
-				}, nil
+				return nil
 			},
 		})
 
@@ -132,19 +146,18 @@ func TestAuthHandler(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if body["access_token"] != "jwt-access-1" {
-			t.Fatalf("unexpected access_token: %v", body["access_token"])
+		if body["message"] == "" || body["access_token"] != nil {
+			t.Fatalf("unexpected register body: %v", body)
 		}
-		cookie := findCookie(rec.Result().Cookies(), handler.RefreshCookieName)
-		if cookie == nil || cookie.Value != "raw-refresh-1" || !cookie.HttpOnly || cookie.Path != "/api/v1/auth" || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != 7*24*60*60 {
-			t.Fatalf("unexpected refresh cookie: %+v", cookie)
+		if cookie := findCookie(rec.Result().Cookies(), handler.RefreshCookieName); cookie != nil {
+			t.Fatalf("expected no refresh cookie on register, got %+v", cookie)
 		}
 	})
 
-	t.Run("register maps ErrEmailTaken to 409 and ErrServiceBusy to 503 with Retry-After 1", func(t *testing.T) {
+	t.Run("register maps ErrEmailTaken to 409, ErrServiceBusy to 503 with Retry-After 1, and ErrEmailSendFailed to 503", func(t *testing.T) {
 		routerConflict := newRouter(&stubAuthService{
-			registerFn: func(context.Context, string, string) (*service.AuthResult, error) {
-				return nil, domain.ErrEmailTaken
+			registerFn: func(context.Context, string, string) error {
+				return domain.ErrEmailTaken
 			},
 		})
 		rec1 := httptest.NewRecorder()
@@ -154,8 +167,8 @@ func TestAuthHandler(t *testing.T) {
 		}
 
 		routerBusy := newRouter(&stubAuthService{
-			registerFn: func(context.Context, string, string) (*service.AuthResult, error) {
-				return nil, domain.ErrServiceBusy
+			registerFn: func(context.Context, string, string) error {
+				return domain.ErrServiceBusy
 			},
 		})
 		rec2 := httptest.NewRecorder()
@@ -163,9 +176,74 @@ func TestAuthHandler(t *testing.T) {
 		if rec2.Code != http.StatusServiceUnavailable || rec2.Header().Get("Retry-After") != "1" {
 			t.Fatalf("expected 503 + Retry-After: 1, got %d (%q)", rec2.Code, rec2.Header().Get("Retry-After"))
 		}
+
+		routerSMTP := newRouter(&stubAuthService{
+			registerFn: func(context.Context, string, string) error {
+				return domain.ErrEmailSendFailed
+			},
+		})
+		rec3 := httptest.NewRecorder()
+		routerSMTP.ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"email":"a@b.com","password":"password123"}`)))
+		if rec3.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on ErrEmailSendFailed, got %d", rec3.Code)
+		}
 	})
 
-	t.Run("login returns 200, 401 on invalid creds, 503 + Retry-After 1 on ErrServiceBusy", func(t *testing.T) {
+	t.Run("verify-email sets cookie and returns 200, or 400 on invalid token", func(t *testing.T) {
+		router := newRouter(&stubAuthService{
+			verifyEmailFn: func(_ context.Context, rawToken string) (*service.AuthResult, error) {
+				if rawToken == "valid-verify-token" {
+					return &service.AuthResult{
+						AccessToken:  "jwt-verified-1",
+						RefreshToken: "refresh-verified-1",
+						User:         service.AuthUser{ID: "u-1", Email: "alice@example.com"},
+					}, nil
+				}
+				return nil, domain.ErrInvalidToken
+			},
+		})
+
+		recOK := httptest.NewRecorder()
+		router.ServeHTTP(recOK, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-email", strings.NewReader(`{"token":"valid-verify-token"}`)))
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (%s)", recOK.Code, recOK.Body.String())
+		}
+		cookie := findCookie(recOK.Result().Cookies(), handler.RefreshCookieName)
+		if cookie == nil || cookie.Value != "refresh-verified-1" || !cookie.HttpOnly {
+			t.Fatalf("expected refresh cookie on verify-email, got %+v", cookie)
+		}
+
+		recBad := httptest.NewRecorder()
+		router.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-email", strings.NewReader(`{"token":"expired"}`)))
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on invalid token, got %d", recBad.Code)
+		}
+	})
+
+	t.Run("resend-verification returns 200 and maps errors", func(t *testing.T) {
+		router := newRouter(&stubAuthService{
+			resendVerificationFn: func(_ context.Context, email string) error {
+				if email == "smtp-down@example.com" {
+					return domain.ErrEmailSendFailed
+				}
+				return nil
+			},
+		})
+
+		recOK := httptest.NewRecorder()
+		router.ServeHTTP(recOK, httptest.NewRequest(http.MethodPost, "/api/v1/auth/resend-verification", strings.NewReader(`{"email":"alice@example.com"}`)))
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", recOK.Code)
+		}
+
+		recFail := httptest.NewRecorder()
+		router.ServeHTTP(recFail, httptest.NewRequest(http.MethodPost, "/api/v1/auth/resend-verification", strings.NewReader(`{"email":"smtp-down@example.com"}`)))
+		if recFail.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", recFail.Code)
+		}
+	})
+
+	t.Run("login returns 200, 401 on invalid creds, 403 on unverified email, 503 + Retry-After 1 on ErrServiceBusy", func(t *testing.T) {
 		router := newRouter(&stubAuthService{
 			loginFn: func(_ context.Context, email, _ string) (*service.AuthResult, error) {
 				switch email {
@@ -175,6 +253,8 @@ func TestAuthHandler(t *testing.T) {
 						RefreshToken: "refresh-2",
 						User:         service.AuthUser{ID: "u-2", Email: "ok@example.com"},
 					}, nil
+				case "unverified@example.com":
+					return nil, domain.ErrEmailNotVerified
 				case "busy@example.com":
 					return nil, domain.ErrServiceBusy
 				default:
@@ -193,6 +273,12 @@ func TestAuthHandler(t *testing.T) {
 		router.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"bad@example.com","password":"password123"}`)))
 		if recBad.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401, got %d", recBad.Code)
+		}
+
+		recUnverified := httptest.NewRecorder()
+		router.ServeHTTP(recUnverified, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"unverified@example.com","password":"password123"}`)))
+		if recUnverified.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for EMAIL_NOT_VERIFIED, got %d", recUnverified.Code)
 		}
 
 		recBusy := httptest.NewRecorder()

@@ -7,6 +7,7 @@ var (
 	ErrLinkNotFound            = errors.New("link not found")
 	ErrLinkExpired             = errors.New("link expired")
 	ErrEmailTaken              = errors.New("email already registered")
+	ErrEmailNotVerified        = errors.New("email not verified")
 	ErrUserNotFound            = errors.New("user not found")
 	ErrInvalidCredentials      = errors.New("invalid credentials")
 	ErrInvalidToken            = errors.New("invalid or expired token")

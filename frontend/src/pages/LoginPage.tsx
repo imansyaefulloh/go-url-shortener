@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { AlertCircleIcon, BrandMark, EyeIcon, EyeOffIcon } from '../components/Icons';
+import { AlertCircleIcon, BrandMark, CheckIcon, EyeIcon, EyeOffIcon } from '../components/Icons';
+import { apiClient } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 export function LoginPage() {
@@ -10,17 +11,23 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (isSubmitting) return;
     setError(null);
+    setResendMessage(null);
+    setNeedsVerification(false);
     setIsSubmitting(true);
     try {
       const res = await login(email.trim(), password);
       if (!res.ok) {
         setError(res.error.message);
+        setNeedsVerification(res.error.code === 'EMAIL_NOT_VERIFIED');
         return;
       }
       navigate('/dashboard', { replace: true });
@@ -28,6 +35,24 @@ export function LoginPage() {
       setError('Network error. Please try again.');
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (isResending || !email.trim()) return;
+    setResendMessage(null);
+    setIsResending(true);
+    try {
+      const res = await apiClient.resendVerification(email.trim());
+      if (!res.ok) {
+        setError(res.error.message);
+        return;
+      }
+      setResendMessage(res.data.message);
+    } catch {
+      setError('Network error. Please try again.');
+    } finally {
+      setIsResending(false);
     }
   }
 
@@ -97,10 +122,32 @@ export function LoginPage() {
           {error && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+              className="space-y-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
             >
-              <AlertCircleIcon className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
+              <div className="flex items-center gap-2">
+                <AlertCircleIcon className="h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+              {needsVerification && (
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={isResending}
+                  className="font-semibold text-red-800 underline underline-offset-2 hover:text-red-950 disabled:opacity-50"
+                >
+                  {isResending ? 'Sending verification email...' : 'Resend verification email'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {resendMessage && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800"
+            >
+              <CheckIcon className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{resendMessage}</span>
             </div>
           )}
 

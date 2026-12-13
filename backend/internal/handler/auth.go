@@ -21,7 +21,9 @@ const (
 
 // AuthService defines authentication operations required by AuthHandler.
 type AuthService interface {
-	Register(ctx context.Context, email, password string) (*service.AuthResult, error)
+	Register(ctx context.Context, email, password string) error
+	VerifyEmail(ctx context.Context, rawToken string) (*service.AuthResult, error)
+	ResendVerification(ctx context.Context, email string) error
 	Login(ctx context.Context, email, password string) (*service.AuthResult, error)
 	Refresh(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
 	Logout(ctx context.Context, rawRefreshToken string) error
@@ -67,6 +69,14 @@ type resetPasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+type verifyEmailRequest struct {
+	Token string `json:"token"`
+}
+
+type resendVerificationRequest struct {
+	Email string `json:"email"`
+}
+
 type messageResponse struct {
 	Message string `json:"message"`
 }
@@ -78,8 +88,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.svc.Register(r.Context(), req.Email, req.Password)
-	if err != nil {
+	if err := h.svc.Register(r.Context(), req.Email, req.Password); err != nil {
 		var valErr *service.ValidationError
 		if errors.As(err, &valErr) {
 			WriteError(w, r, http.StatusBadRequest, valErr.Code, valErr.Message)
@@ -98,15 +107,77 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusServiceUnavailable, "SESSION_STORE_UNAVAILABLE", "Session store is temporarily unavailable.")
 			return
 		}
+		if errors.Is(err, domain.ErrEmailSendFailed) {
+			WriteError(w, r, http.StatusServiceUnavailable, "EMAIL_DELIVERY_FAILED", "Unable to send verification email right now. Please try again shortly.")
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "failed to register user", slog.Any("error", err))
 		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to register account.")
 		return
 	}
 
+	WriteJSON(w, http.StatusCreated, messageResponse{
+		Message: "Account created. Please check your email to verify your account.",
+	})
+}
+
+// VerifyEmail handles POST /api/v1/auth/verify-email.
+func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	var req verifyEmailRequest
+	if !DecodeJSON(w, r, &req) {
+		return
+	}
+
+	res, err := h.svc.VerifyEmail(r.Context(), req.Token)
+	if err != nil {
+		if errors.Is(err, domain.ErrInvalidToken) {
+			WriteError(w, r, http.StatusBadRequest, "INVALID_VERIFICATION_TOKEN", "Verification link is invalid or has expired.")
+			return
+		}
+		if errors.Is(err, domain.ErrSessionStoreUnavailable) {
+			WriteError(w, r, http.StatusServiceUnavailable, "SESSION_STORE_UNAVAILABLE", "Session store is temporarily unavailable.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to verify email", slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify email.")
+		return
+	}
+
 	h.setRefreshCookie(w, res.RefreshToken)
-	WriteJSON(w, http.StatusCreated, authResponse{
+	WriteJSON(w, http.StatusOK, authResponse{
 		AccessToken: res.AccessToken,
 		User:        res.User,
+	})
+}
+
+// ResendVerification handles POST /api/v1/auth/resend-verification.
+func (h *AuthHandler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	var req resendVerificationRequest
+	if !DecodeJSON(w, r, &req) {
+		return
+	}
+
+	if err := h.svc.ResendVerification(r.Context(), req.Email); err != nil {
+		var valErr *service.ValidationError
+		if errors.As(err, &valErr) {
+			WriteError(w, r, http.StatusBadRequest, valErr.Code, valErr.Message)
+			return
+		}
+		if errors.Is(err, domain.ErrSessionStoreUnavailable) {
+			WriteError(w, r, http.StatusServiceUnavailable, "SESSION_STORE_UNAVAILABLE", "Session store is temporarily unavailable.")
+			return
+		}
+		if errors.Is(err, domain.ErrEmailSendFailed) {
+			WriteError(w, r, http.StatusServiceUnavailable, "EMAIL_DELIVERY_FAILED", "Unable to send verification email right now. Please try again shortly.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to resend verification email", slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to resend verification email.")
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, messageResponse{
+		Message: "If an unverified account with that email exists, we've sent a new verification link.",
 	})
 }
 
@@ -121,6 +192,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, domain.ErrInvalidCredentials) {
 			WriteError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password.")
+			return
+		}
+		if errors.Is(err, domain.ErrEmailNotVerified) {
+			WriteError(w, r, http.StatusForbidden, "EMAIL_NOT_VERIFIED", "Please verify your email address before logging in.")
 			return
 		}
 		if errors.Is(err, domain.ErrServiceBusy) {

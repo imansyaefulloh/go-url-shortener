@@ -25,6 +25,7 @@ var (
 		"register":        {},
 		"forgot-password": {},
 		"reset-password":  {},
+		"verify-email":    {},
 		"dashboard":       {},
 		"assets":          {},
 		"healthz":         {},

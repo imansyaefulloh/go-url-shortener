@@ -84,7 +84,7 @@ Wait for `migrate` to exit `0` and `backend` + `nginx` to start, then access:
 | **App & Shortener Edge** | `http://localhost:8088` | React SPA + `/api/*` + `/{code}` |
 | **Grafana** | `http://localhost:3000` | Default login: `admin` / `localdev` |
 | **Prometheus** | `http://localhost:9090` | Targets & remote-write receiver |
-| **Mailpit** | `http://localhost:8025` | Local SMTP inbox (`mailpit:1025`) for password reset emails |
+| **Mailpit** | `http://localhost:8025` | Local SMTP inbox (`mailpit:1025`) for registration verification & password reset emails |
 | **PostgreSQL 16** | `127.0.0.1:5432` | User/Pass/DB: `postgres`/`postgres`/`urlshortener` |
 | **Redis 7** | `127.0.0.1:6379` | AOF persistence enabled (`everysec`) |
 
@@ -196,6 +196,7 @@ Copy `.env.example` to `.env` for custom local or production settings (`.env` is
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | `""` | Set SMTP relay credentials if required |
 | `SMTP_FROM` | `no-reply@urlshortener.local` | Set to your verified sender address |
 | `PASSWORD_RESET_TTL_MINUTES` | `15` | One-time password reset token TTL in minutes |
+| `EMAIL_VERIFICATION_TTL_MINUTES` | `60` | One-time registration email verification token TTL in minutes |
 | `OTEL_TRACES_ENABLED` | `true` | Enable/disable OpenTelemetry trace export |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://tempo:4318` | OTLP/HTTP collector endpoint (`Tempo` in Compose) |
 | `OTEL_TRACES_SAMPLER_RATIO` | `1.0` | Trace sampling ratio (`0.0`–`1.0`; `0.1` in `docker-compose.prod.yml`) |
@@ -515,8 +516,10 @@ docker compose exec redis redis-cli MONITOR
 | --- | --- | --- | --- | --- |
 | `GET` | `/healthz` | Public | — | Liveness check (`200 OK`) |
 | `GET` | `/readyz` | Public | — | Readiness check (pings Postgres & Redis; `200` / `503`) |
-| `POST` | `/api/v1/auth/register` | Public | `auth` (IP) | Register user, returns access JWT + sets `HttpOnly` refresh cookie |
-| `POST` | `/api/v1/auth/login` | Public | `auth` (IP) | Log in, returns access JWT + sets `HttpOnly` refresh cookie |
+| `POST` | `/api/v1/auth/register` | Public | `auth` (IP) | Create unverified user and send single-use verification link via SMTP (`201`) |
+| `POST` | `/api/v1/auth/verify-email` | Public | `auth` (IP) | Consume verification token (`GETDEL`), activate user, issue access JWT + refresh cookie (`200`) |
+| `POST` | `/api/v1/auth/resend-verification` | Public | `auth` (IP) | Re-send verification link with capped exponential backoff (`200`, non-enumerating) |
+| `POST` | `/api/v1/auth/login` | Public | `auth` (IP) | Log in (requires verified email; `403` if unverified), returns access JWT + refresh cookie |
 | `POST` | `/api/v1/auth/refresh` | Cookie | `auth_refresh` (IP) | Rotate refresh cookie, returns new access JWT |
 | `POST` | `/api/v1/auth/logout` | Cookie | `auth_refresh` (IP) | Revoke Redis session & clear refresh cookie (`204`) |
 | `POST` | `/api/v1/auth/forgot-password` | Public | `auth` (IP) | Send single-use password reset link via SMTP (`200`, non-enumerating) |

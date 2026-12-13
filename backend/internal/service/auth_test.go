@@ -73,6 +73,19 @@ func (r *fakeUserRepo) UpdatePassword(_ context.Context, userID, passwordHash st
 	return nil
 }
 
+func (r *fakeUserRepo) MarkVerified(_ context.Context, userID string) (*domain.User, error) {
+	u, ok := r.usersByID[userID]
+	if !ok {
+		return nil, domain.ErrUserNotFound
+	}
+	if u.VerifiedAt == nil {
+		now := time.Now().UTC()
+		u.VerifiedAt = &now
+	}
+	copied := *u
+	return &copied, nil
+}
+
 type fakeSessionStore struct {
 	sessions  map[string]repository.SessionData
 	saveErr   error
@@ -115,38 +128,102 @@ func (s *fakeSessionStore) Delete(_ context.Context, tokenHash string) error {
 	return nil
 }
 
+type sentVerificationEmail struct {
+	toEmail   string
+	verifyURL string
+	ttl       time.Duration
+}
+
+type fakeEmailVerificationMailer struct {
+	sent    []sentVerificationEmail
+	sendErr error
+}
+
+func (m *fakeEmailVerificationMailer) SendEmailVerification(_ context.Context, toEmail, verifyURL string, ttl time.Duration) error {
+	if m.sendErr != nil {
+		return m.sendErr
+	}
+	m.sent = append(m.sent, sentVerificationEmail{toEmail: toEmail, verifyURL: verifyURL, ttl: ttl})
+	return nil
+}
+
 func newTestAuthService(repo UserRepo, sessions SessionStore) *AuthService {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return NewAuthService(repo, sessions, "test-jwt-secret-must-be-long-enough", logger)
+	svc := NewAuthService(repo, sessions, "test-jwt-secret-must-be-long-enough", logger)
+	svc.ConfigureEmailVerification(newFakeResetTokenStore(), &fakeEmailVerificationMailer{}, "http://localhost:8088", 60*time.Minute)
+	return svc
+}
+
+func newTestAuthServiceWithVerify(repo UserRepo, sessions SessionStore) (*AuthService, *fakeResetTokenStore, *fakeEmailVerificationMailer) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	svc := NewAuthService(repo, sessions, "test-jwt-secret-must-be-long-enough", logger)
+	verifyTokens := newFakeResetTokenStore()
+	verifyMailer := &fakeEmailVerificationMailer{}
+	svc.ConfigureEmailVerification(verifyTokens, verifyMailer, "http://localhost:8088", 60*time.Minute)
+	return svc, verifyTokens, verifyMailer
+}
+
+func extractVerifyToken(t *testing.T, verifyURL string) string {
+	t.Helper()
+	const prefix = "http://localhost:8088/verify-email?token="
+	if !strings.HasPrefix(verifyURL, prefix) {
+		t.Fatalf("unexpected verifyURL: %q", verifyURL)
+	}
+	return strings.TrimPrefix(verifyURL, prefix)
 }
 
 func TestAuthService_RegisterAndLogin(t *testing.T) {
 	ctx := context.Background()
 	repo := newFakeUserRepo()
 	sessions := newFakeSessionStore()
-	svc := newTestAuthService(repo, sessions)
+	svc, verifyTokens, verifyMailer := newTestAuthServiceWithVerify(repo, sessions)
 
 	// Password length bounds: 7 rejected, 129 rejected, invalid email rejected.
-	if _, err := svc.Register(ctx, "user@example.com", "1234567"); err == nil {
+	if err := svc.Register(ctx, "user@example.com", "1234567"); err == nil {
 		t.Fatal("expected error for 7-byte password")
 	}
-	if _, err := svc.Register(ctx, "user@example.com", strings.Repeat("a", 129)); err == nil {
+	if err := svc.Register(ctx, "user@example.com", strings.Repeat("a", 129)); err == nil {
 		t.Fatal("expected error for 129-byte password")
 	}
-	if _, err := svc.Register(ctx, "not-an-email", "validpass1"); err == nil {
+	if err := svc.Register(ctx, "not-an-email", "validpass1"); err == nil {
 		t.Fatal("expected error for invalid email")
 	}
 
-	// Valid registration with mixed-case/whitespace email and 8-byte password.
-	res, err := svc.Register(ctx, "  Bob@Example.COM ", "12345678")
-	if err != nil {
+	// Valid registration with mixed-case/whitespace email and 8-byte password sends verification email.
+	if err := svc.Register(ctx, "  Bob@Example.COM ", "12345678"); err != nil {
 		t.Fatalf("Register failed: %v", err)
+	}
+	if len(verifyMailer.sent) != 1 || verifyMailer.sent[0].toEmail != "bob@example.com" {
+		t.Fatalf("expected 1 verification email to bob@example.com, got %+v", verifyMailer.sent)
+	}
+
+	// Unverified user cannot log in (wrong password still returns ErrInvalidCredentials).
+	if _, err := svc.Login(ctx, "bob@example.com", "wrongpass"); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for wrong password, got %v", err)
+	}
+	if _, err := svc.Login(ctx, "bob@example.com", "12345678"); !errors.Is(err, domain.ErrEmailNotVerified) {
+		t.Fatalf("expected ErrEmailNotVerified before verification, got %v", err)
+	}
+
+	// VerifyEmail activates user, clears cooldown, and issues tokens.
+	rawToken := extractVerifyToken(t, verifyMailer.sent[0].verifyURL)
+	res, err := svc.VerifyEmail(ctx, rawToken)
+	if err != nil {
+		t.Fatalf("VerifyEmail failed: %v", err)
 	}
 	if res.User.Email != "bob@example.com" {
 		t.Fatalf("expected normalized email bob@example.com, got %q", res.User.Email)
 	}
 	if res.AccessToken == "" || res.RefreshToken == "" {
 		t.Fatal("expected non-empty access and refresh tokens")
+	}
+	if len(verifyTokens.cooldowns) != 0 {
+		t.Fatal("expected verification cooldown to be cleared after VerifyEmail")
+	}
+
+	// Token is single-use.
+	if _, err := svc.VerifyEmail(ctx, rawToken); !errors.Is(err, domain.ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken on verification token replay, got %v", err)
 	}
 
 	// Verify JWT claims.
@@ -159,7 +236,7 @@ func TestAuthService_RegisterAndLogin(t *testing.T) {
 	}
 
 	// Duplicate email returns ErrEmailTaken.
-	if _, err := svc.Register(ctx, "bob@example.com", "anotherpass1"); !errors.Is(err, domain.ErrEmailTaken) {
+	if err := svc.Register(ctx, "bob@example.com", "anotherpass1"); !errors.Is(err, domain.ErrEmailTaken) {
 		t.Fatalf("expected ErrEmailTaken, got %v", err)
 	}
 
@@ -179,6 +256,49 @@ func TestAuthService_RegisterAndLogin(t *testing.T) {
 	}
 }
 
+func TestAuthService_ResendVerification_AntiEnumerationAndBackoff(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeUserRepo()
+	sessions := newFakeSessionStore()
+	svc, _, verifyMailer := newTestAuthServiceWithVerify(repo, sessions)
+
+	// Unknown email returns nil without sending email.
+	if err := svc.ResendVerification(ctx, "unknown@example.com"); err != nil {
+		t.Fatalf("expected nil for unknown email, got %v", err)
+	}
+	if len(verifyMailer.sent) != 0 {
+		t.Fatalf("expected 0 emails sent, got %d", len(verifyMailer.sent))
+	}
+
+	// Register unverified user -> sends 1 email and sets cooldown.
+	if err := svc.Register(ctx, "unverified@example.com", "password123"); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	if len(verifyMailer.sent) != 1 {
+		t.Fatalf("expected 1 email sent, got %d", len(verifyMailer.sent))
+	}
+
+	// Immediate ResendVerification is throttled by exponential backoff (returns nil, no 2nd email).
+	if err := svc.ResendVerification(ctx, "unverified@example.com"); err != nil {
+		t.Fatalf("expected nil when throttled, got %v", err)
+	}
+	if len(verifyMailer.sent) != 1 {
+		t.Fatalf("expected still 1 email sent while on cooldown, got %d", len(verifyMailer.sent))
+	}
+
+	// After verification, ResendVerification returns nil without sending email.
+	tok := extractVerifyToken(t, verifyMailer.sent[0].verifyURL)
+	if _, err := svc.VerifyEmail(ctx, tok); err != nil {
+		t.Fatalf("VerifyEmail failed: %v", err)
+	}
+	if err := svc.ResendVerification(ctx, "unverified@example.com"); err != nil {
+		t.Fatalf("expected nil for already-verified user, got %v", err)
+	}
+	if len(verifyMailer.sent) != 1 {
+		t.Fatalf("expected no email sent for already-verified user, got %d", len(verifyMailer.sent))
+	}
+}
+
 func TestAuthService_Argon2SemaphoreCapTimeout(t *testing.T) {
 	svc := newTestAuthService(newFakeUserRepo(), newFakeSessionStore())
 	svc.argon2Sem = make(chan struct{}, 1)
@@ -188,7 +308,7 @@ func TestAuthService_Argon2SemaphoreCapTimeout(t *testing.T) {
 	svc.argon2Sem <- struct{}{}
 	defer func() { <-svc.argon2Sem }()
 
-	_, err := svc.Register(context.Background(), "busy@example.com", "password123")
+	err := svc.Register(context.Background(), "busy@example.com", "password123")
 	if !errors.Is(err, domain.ErrServiceBusy) {
 		t.Fatalf("expected ErrServiceBusy when semaphore full, got %v", err)
 	}
@@ -202,10 +322,14 @@ func TestAuthService_VerifyAccessTokenRejectsBadTokens(t *testing.T) {
 	}
 
 	// Signed with wrong secret.
-	other := NewAuthService(newFakeUserRepo(), newFakeSessionStore(), "other-secret", slog.Default())
-	res, err := other.Register(context.Background(), "a@example.com", "password123")
-	if err != nil {
+	other, _, otherMailer := newTestAuthServiceWithVerify(newFakeUserRepo(), newFakeSessionStore())
+	other.jwtSecret = []byte("other-secret")
+	if err := other.Register(context.Background(), "a@example.com", "password123"); err != nil {
 		t.Fatalf("Register failed: %v", err)
+	}
+	res, err := other.VerifyEmail(context.Background(), extractVerifyToken(t, otherMailer.sent[0].verifyURL))
+	if err != nil {
+		t.Fatalf("VerifyEmail failed: %v", err)
 	}
 	if _, err := svc.VerifyAccessToken(res.AccessToken); !errors.Is(err, domain.ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken for wrong secret, got %v", err)
@@ -244,11 +368,14 @@ func TestAuthService_RefreshAndLogoutFailOpen(t *testing.T) {
 	ctx := context.Background()
 	repo := newFakeUserRepo()
 	sessions := newFakeSessionStore()
-	svc := newTestAuthService(repo, sessions)
+	svc, _, verifyMailer := newTestAuthServiceWithVerify(repo, sessions)
 
-	reg, err := svc.Register(ctx, "carol@example.com", "password123")
-	if err != nil {
+	if err := svc.Register(ctx, "carol@example.com", "password123"); err != nil {
 		t.Fatalf("Register failed: %v", err)
+	}
+	reg, err := svc.VerifyEmail(ctx, extractVerifyToken(t, verifyMailer.sent[0].verifyURL))
+	if err != nil {
+		t.Fatalf("VerifyEmail failed: %v", err)
 	}
 
 	// Refresh rotates token.
@@ -384,7 +511,7 @@ func TestAuthService_ForgotAndResetPassword(t *testing.T) {
 	svc := newTestAuthService(repo, sessions)
 	svc.ConfigurePasswordReset(resetTokens, mailer, "http://localhost:8088", 15*time.Minute)
 
-	if _, err := svc.Register(ctx, "alice@example.com", "old-password-123"); err != nil {
+	if err := svc.Register(ctx, "alice@example.com", "old-password-123"); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
@@ -449,12 +576,19 @@ func TestAuthService_ForgotAndResetPassword(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken on token replay, got %v", err)
 	}
 
-	// Old password fails, new password succeeds.
+	// Old password fails, new password fails with ErrEmailNotVerified until verified, then succeeds.
 	if _, err := svc.Login(ctx, "alice@example.com", "old-password-123"); !errors.Is(err, domain.ErrInvalidCredentials) {
 		t.Fatalf("expected old password to fail, got %v", err)
 	}
+	if _, err := svc.Login(ctx, "alice@example.com", "new-password-456"); !errors.Is(err, domain.ErrEmailNotVerified) {
+		t.Fatalf("expected unverified login to return ErrEmailNotVerified, got %v", err)
+	}
+	u, _ := repo.FindByEmail(ctx, "alice@example.com")
+	if _, err := repo.MarkVerified(ctx, u.ID); err != nil {
+		t.Fatalf("MarkVerified failed: %v", err)
+	}
 	if _, err := svc.Login(ctx, "alice@example.com", "new-password-456"); err != nil {
-		t.Fatalf("expected new password to succeed, got %v", err)
+		t.Fatalf("expected new password to succeed after verification, got %v", err)
 	}
 
 	// Completing ResetPassword cleared cooldown, so a subsequent ForgotPassword sends immediately.

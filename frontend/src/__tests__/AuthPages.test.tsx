@@ -95,22 +95,26 @@ describe('AuthPages', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/network error/i);
   });
 
-  it('registers and redirects to /dashboard on success', async () => {
+  it('registers and shows check-your-email confirmation with resend action', async () => {
     const user = userEvent.setup();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          access_token: 'jwt-456',
-          user: { id: 'user-2', email: 'bob@example.com' },
-        }),
-        { status: 201, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-    vi.spyOn(apiClient, 'listLinks').mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      data: { items: [], total: 0, limit: 10, offset: 0 },
-    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            message: 'Account created. Please check your email to verify your account.',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            message: "If an unverified account with that email exists, we've sent a new verification link.",
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
 
     renderAtRoute('/register');
 
@@ -125,7 +129,54 @@ describe('AuthPages', () => {
         body: JSON.stringify({ email: 'bob@example.com', password: 'supersecret123' }),
       }),
     );
-    expect(await screen.findByRole('heading', { name: /dashboard/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /check your email/i })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/check your email to verify/i);
+
+    await user.click(screen.getByRole('button', { name: /resend verification email/i }));
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      '/api/v1/auth/resend-verification',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ email: 'bob@example.com' }),
+      }),
+    );
+    expect(await screen.findByText(/new verification link/i)).toBeInTheDocument();
+  });
+
+  it('shows resend verification action when login returns EMAIL_NOT_VERIFIED', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'EMAIL_NOT_VERIFIED',
+              message: 'Please verify your email address before logging in.',
+              request_id: 'req-403',
+            },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            message: "If an unverified account with that email exists, we've sent a new verification link.",
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    renderAtRoute('/login');
+
+    await user.type(screen.getByLabelText(/email/i), 'bob@example.com');
+    await user.type(screen.getByLabelText(/password/i), 'supersecret123');
+    await user.click(screen.getByRole('button', { name: /log in/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/verify your email/i);
+    const resendBtn = screen.getByRole('button', { name: /resend verification email/i });
+    await user.click(resendBtn);
+    expect(await screen.findByRole('status')).toHaveTextContent(/new verification link/i);
   });
 
   it('shows API and network errors on register', async () => {

@@ -51,6 +51,20 @@ type UserRepo interface {
 	FindByEmail(ctx context.Context, email string) (*domain.User, error)
 	FindByID(ctx context.Context, id string) (*domain.User, error)
 	UpdatePassword(ctx context.Context, userID, passwordHash string) error
+	MarkVerified(ctx context.Context, userID string) (*domain.User, error)
+}
+
+// VerificationTokenStore defines Redis single-use email verification token and backoff operations.
+type VerificationTokenStore interface {
+	Save(ctx context.Context, tokenHash, userID string, ttl time.Duration) error
+	Consume(ctx context.Context, tokenHash string) (string, error)
+	AllowSend(ctx context.Context, userID string, baseCooldown, maxCooldown, attemptsWindow time.Duration) (bool, time.Duration, error)
+	ClearCooldown(ctx context.Context, userID string) error
+}
+
+// EmailVerificationMailer delivers account verification emails.
+type EmailVerificationMailer interface {
+	SendEmailVerification(ctx context.Context, toEmail, verifyURL string, ttl time.Duration) error
 }
 
 // ResetTokenStore defines Redis single-use password reset token and backoff operations.
@@ -98,8 +112,11 @@ type AuthService struct {
 	sessions             SessionStore
 	resetTokens          ResetTokenStore
 	mailer               PasswordResetMailer
+	verifyTokens         VerificationTokenStore
+	verifyMailer         EmailVerificationMailer
 	baseURL              string
 	resetTokenTTL        time.Duration
+	verifyTokenTTL       time.Duration
 	jwtSecret            []byte
 	logger               *slog.Logger
 	argon2Sem            chan struct{}
@@ -134,19 +151,33 @@ func (s *AuthService) ConfigurePasswordReset(tokens ResetTokenStore, mailer Pass
 	s.resetTokenTTL = ttl
 }
 
-// Register creates a new user account and issues an access JWT and refresh token.
-func (s *AuthService) Register(ctx context.Context, email, password string) (*AuthResult, error) {
+// ConfigureEmailVerification wires the Redis verification token store, SMTP mailer, and verification link TTL.
+func (s *AuthService) ConfigureEmailVerification(tokens VerificationTokenStore, mailer EmailVerificationMailer, baseURL string, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = 60 * time.Minute
+	}
+	s.verifyTokens = tokens
+	s.verifyMailer = mailer
+	s.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	s.verifyTokenTTL = ttl
+}
+
+// Register creates a new unverified user account and sends a verification email.
+func (s *AuthService) Register(ctx context.Context, email, password string) error {
 	normEmail, err := validateEmail(email)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := validatePassword(password); err != nil {
-		return nil, err
+		return err
+	}
+	if s.verifyTokens == nil || s.verifyMailer == nil {
+		return domain.ErrEmailSendFailed
 	}
 
 	hash, err := s.hashPassword(ctx, password)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	user := &domain.User{
@@ -155,10 +186,97 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (*Au
 		PasswordHash: hash,
 	}
 	if err := s.repo.Create(ctx, user); err != nil {
+		return err
+	}
+
+	return s.sendVerificationEmail(ctx, user)
+}
+
+// VerifyEmail atomically consumes a verification token, activates the user, and issues session tokens.
+func (s *AuthService) VerifyEmail(ctx context.Context, rawToken string) (*AuthResult, error) {
+	trimmedToken := strings.TrimSpace(rawToken)
+	if trimmedToken == "" {
+		return nil, domain.ErrInvalidToken
+	}
+	if s.verifyTokens == nil {
+		return nil, domain.ErrSessionStoreUnavailable
+	}
+
+	userID, err := s.verifyTokens.Consume(ctx, HashRefreshToken(trimmedToken))
+	if err != nil {
 		return nil, err
 	}
 
+	user, err := s.repo.MarkVerified(ctx, userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil, domain.ErrInvalidToken
+		}
+		return nil, err
+	}
+
+	if err := s.verifyTokens.ClearCooldown(ctx, userID); err != nil {
+		s.logger.WarnContext(ctx, "failed to clear email verification cooldown", slog.Any("error", err))
+	}
+
 	return s.issueTokens(ctx, AuthUser{ID: user.ID, Email: user.Email})
+}
+
+// ResendVerification sends a new verification link if the account exists and is unverified.
+func (s *AuthService) ResendVerification(ctx context.Context, email string) error {
+	normEmail, err := validateEmail(email)
+	if err != nil {
+		return err
+	}
+	if s.verifyTokens == nil || s.verifyMailer == nil {
+		return domain.ErrEmailSendFailed
+	}
+
+	user, err := s.repo.FindByEmail(ctx, normEmail)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil
+		}
+		return err
+	}
+	if user.IsVerified() {
+		return nil
+	}
+
+	return s.sendVerificationEmail(ctx, user)
+}
+
+func (s *AuthService) sendVerificationEmail(ctx context.Context, user *domain.User) error {
+	allowed, cooldown, err := s.verifyTokens.AllowSend(ctx, user.ID, resetCooldownBase, resetCooldownMax, resetAttemptsWindow)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		s.logger.InfoContext(ctx, "verification email throttled by exponential backoff")
+		return nil
+	}
+
+	rawToken, err := generateRefreshToken()
+	if err != nil {
+		return fmt.Errorf("generate verification token: %w", err)
+	}
+	if err := s.verifyTokens.Save(ctx, HashRefreshToken(rawToken), user.ID, s.verifyTokenTTL); err != nil {
+		return err
+	}
+
+	verifyURL := fmt.Sprintf("%s/verify-email?token=%s", s.baseURL, url.QueryEscape(rawToken))
+	smtpCtx, smtpSpan := otel.Tracer("url-shortener/service/auth").Start(ctx, "smtp.SendEmailVerification")
+	sendErr := s.verifyMailer.SendEmailVerification(smtpCtx, user.Email, verifyURL, s.verifyTokenTTL)
+	smtpSpan.End()
+	if sendErr != nil {
+		if clearErr := s.verifyTokens.ClearCooldown(ctx, user.ID); clearErr != nil {
+			s.logger.WarnContext(ctx, "failed to clear verification cooldown after smtp error", slog.Any("error", clearErr))
+		}
+		s.logger.ErrorContext(ctx, "failed to deliver verification email", slog.Any("error", sendErr))
+		return domain.ErrEmailSendFailed
+	}
+	s.logger.InfoContext(ctx, "verification email sent", slog.Duration("next_cooldown", cooldown))
+	return nil
 }
 
 // Login verifies credentials and issues a new access JWT and refresh token.
@@ -182,6 +300,9 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*AuthR
 	}
 	if !ok {
 		return nil, domain.ErrInvalidCredentials
+	}
+	if !user.IsVerified() {
+		return nil, domain.ErrEmailNotVerified
 	}
 
 	return s.issueTokens(ctx, AuthUser{ID: user.ID, Email: user.Email})

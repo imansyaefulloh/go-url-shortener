@@ -52,6 +52,8 @@ func NewPublicRouter(deps PublicRouterDeps) chi.Router {
 	r.Get("/readyz", deps.HealthHandler.Readyz)
 
 	r.With(deps.LimitAuth).Post("/api/v1/auth/register", deps.AuthHandler.Register)
+	r.With(deps.LimitAuth).Post("/api/v1/auth/verify-email", deps.AuthHandler.VerifyEmail)
+	r.With(deps.LimitAuth).Post("/api/v1/auth/resend-verification", deps.AuthHandler.ResendVerification)
 	r.With(deps.LimitAuth).Post("/api/v1/auth/login", deps.AuthHandler.Login)
 	r.With(deps.LimitAuth).Post("/api/v1/auth/forgot-password", deps.AuthHandler.ForgotPassword)
 	r.With(deps.LimitAuth).Post("/api/v1/auth/reset-password", deps.AuthHandler.ResetPassword)

@@ -142,4 +142,33 @@ func TestSMTPMailer_RejectsCRLFInjection(t *testing.T) {
 	if err := m.SendPasswordReset(context.Background(), "alice@example.com\r\nBcc: evil@example.com", "http://localhost:8088/reset-password?token=x", 15*time.Minute); err == nil {
 		t.Fatal("expected CRLF in recipient email to be rejected")
 	}
+	if err := m.SendEmailVerification(context.Background(), "alice@example.com\r\nBcc: evil@example.com", "http://localhost:8088/verify-email?token=x", 60*time.Minute); err == nil {
+		t.Fatal("expected CRLF in recipient email to be rejected for verification")
+	}
+}
+
+func TestSMTPMailer_SendEmailVerification(t *testing.T) {
+	host, port, capData := startMockSMTPServer(t)
+	m := mailer.NewSMTPMailer(mailer.SMTPConfig{
+		Host: host,
+		Port: port,
+		From: "no-reply@urlshortener.local",
+	})
+
+	verifyURL := "http://localhost:8088/verify-email?token=verify-123"
+	if err := m.SendEmailVerification(context.Background(), "bob@example.com", verifyURL, 60*time.Minute); err != nil {
+		t.Fatalf("SendEmailVerification failed: %v", err)
+	}
+
+	capData.mu.Lock()
+	defer capData.mu.Unlock()
+	if len(capData.rcptTo) != 1 || !strings.Contains(capData.rcptTo[0], "bob@example.com") {
+		t.Fatalf("unexpected RCPT TO: %v", capData.rcptTo)
+	}
+	if !strings.Contains(capData.data, verifyURL) {
+		t.Fatalf("expected email body to contain verifyURL %q", verifyURL)
+	}
+	if !strings.Contains(capData.data, "60 minutes") {
+		t.Fatalf("expected email body to mention 60 minutes expiry")
+	}
 }

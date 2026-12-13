@@ -38,9 +38,9 @@ func (r *UserRepository) Create(ctx context.Context, user *domain.User) error {
 	const query = `
 		INSERT INTO users (id, email, password_hash)
 		VALUES ($1, $2, $3)
-		RETURNING created_at
+		RETURNING created_at, verified_at
 	`
-	err := r.pool.QueryRow(qCtx, query, user.ID, user.Email, user.PasswordHash).Scan(&user.CreatedAt)
+	err := r.pool.QueryRow(qCtx, query, user.ID, user.Email, user.PasswordHash).Scan(&user.CreatedAt, &user.VerifiedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -59,12 +59,12 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*domain
 	defer cancel()
 
 	const query = `
-		SELECT id, email, password_hash, created_at
+		SELECT id, email, password_hash, created_at, verified_at
 		FROM users
 		WHERE email = $1
 	`
 	var u domain.User
-	err := r.pool.QueryRow(qCtx, query, norm).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt)
+	err := r.pool.QueryRow(qCtx, query, norm).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt, &u.VerifiedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrUserNotFound
@@ -80,12 +80,12 @@ func (r *UserRepository) FindByID(ctx context.Context, id string) (*domain.User,
 	defer cancel()
 
 	const query = `
-		SELECT id, email, password_hash, created_at
+		SELECT id, email, password_hash, created_at, verified_at
 		FROM users
 		WHERE id = $1
 	`
 	var u domain.User
-	err := r.pool.QueryRow(qCtx, query, id).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt)
+	err := r.pool.QueryRow(qCtx, query, id).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt, &u.VerifiedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrUserNotFound
@@ -113,4 +113,26 @@ func (r *UserRepository) UpdatePassword(ctx context.Context, userID, passwordHas
 		return domain.ErrUserNotFound
 	}
 	return nil
+}
+
+// MarkVerified marks a user's email address as verified (idempotently) and returns the updated user.
+func (r *UserRepository) MarkVerified(ctx context.Context, userID string) (*domain.User, error) {
+	qCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	const query = `
+		UPDATE users
+		SET verified_at = COALESCE(verified_at, NOW())
+		WHERE id = $1
+		RETURNING id, email, password_hash, created_at, verified_at
+	`
+	var u domain.User
+	err := r.pool.QueryRow(qCtx, query, userID).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt, &u.VerifiedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrUserNotFound
+		}
+		return nil, fmt.Errorf("mark user verified: %w", err)
+	}
+	return &u, nil
 }

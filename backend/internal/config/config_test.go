@@ -123,6 +123,9 @@ func TestLoad_DevelopmentDefaultsAndValidation(t *testing.T) {
 		if cfg.PasswordResetTTL.Minutes() != 15 {
 			t.Fatalf("expected 15m PasswordResetTTL, got %v", cfg.PasswordResetTTL)
 		}
+		if cfg.EmailVerificationTTL.Minutes() != 60 {
+			t.Fatalf("expected 60m EmailVerificationTTL, got %v", cfg.EmailVerificationTTL)
+		}
 
 		t.Setenv("SMTP_PORT", "0")
 		if _, err := config.Load(); err == nil {
@@ -133,6 +136,12 @@ func TestLoad_DevelopmentDefaultsAndValidation(t *testing.T) {
 		t.Setenv("PASSWORD_RESET_TTL_MINUTES", "0")
 		if _, err := config.Load(); err == nil {
 			t.Fatal("expected error for PASSWORD_RESET_TTL_MINUTES=0")
+		}
+
+		t.Setenv("PASSWORD_RESET_TTL_MINUTES", "15")
+		t.Setenv("EMAIL_VERIFICATION_TTL_MINUTES", "0")
+		if _, err := config.Load(); err == nil {
+			t.Fatal("expected error for EMAIL_VERIFICATION_TTL_MINUTES=0")
 		}
 	})
 

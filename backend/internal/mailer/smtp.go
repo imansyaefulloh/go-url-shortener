@@ -39,13 +39,6 @@ func NewSMTPMailer(cfg SMTPConfig) *SMTPMailer {
 
 // SendPasswordReset delivers a multipart plain-text + HTML password reset email.
 func (m *SMTPMailer) SendPasswordReset(ctx context.Context, toEmail, resetURL string, ttl time.Duration) error {
-	if containsCRLF(toEmail) || containsCRLF(m.cfg.From) {
-		return errors.New("invalid email header value")
-	}
-	if strings.TrimSpace(m.cfg.Host) == "" || m.cfg.Port <= 0 {
-		return errors.New("smtp host and port are required")
-	}
-
 	boundary, err := randomBoundary()
 	if err != nil {
 		return err
@@ -57,6 +50,33 @@ func (m *SMTPMailer) SendPasswordReset(ctx context.Context, toEmail, resetURL st
 	}
 
 	msg := buildPasswordResetMessage(m.cfg.From, toEmail, resetURL, minutes, boundary)
+	return m.sendMessage(ctx, toEmail, msg)
+}
+
+// SendEmailVerification delivers a multipart plain-text + HTML account verification email.
+func (m *SMTPMailer) SendEmailVerification(ctx context.Context, toEmail, verifyURL string, ttl time.Duration) error {
+	boundary, err := randomBoundary()
+	if err != nil {
+		return err
+	}
+
+	minutes := int(ttl.Minutes())
+	if minutes <= 0 {
+		minutes = 60
+	}
+
+	msg := buildEmailVerificationMessage(m.cfg.From, toEmail, verifyURL, minutes, boundary)
+	return m.sendMessage(ctx, toEmail, msg)
+}
+
+func (m *SMTPMailer) sendMessage(ctx context.Context, toEmail string, msg []byte) error {
+	if containsCRLF(toEmail) || containsCRLF(m.cfg.From) {
+		return errors.New("invalid email header value")
+	}
+	if strings.TrimSpace(m.cfg.Host) == "" || m.cfg.Port <= 0 {
+		return errors.New("smtp host and port are required")
+	}
+
 	addr := net.JoinHostPort(m.cfg.Host, strconv.Itoa(m.cfg.Port))
 
 	dialer := net.Dialer{Timeout: smtpDialTimeout}
@@ -166,6 +186,47 @@ func buildPasswordResetMessage(from, to, resetURL string, ttlMinutes int, bounda
     <p style="margin:0 0 8px;font-size:12px;color:#71717a;">Or copy and paste this URL into your browser:</p>
     <p style="margin:0 0 20px;font-size:12px;word-break:break-all;color:#3f3f46;">%s</p>
     <p style="margin:0;font-size:12px;color:#71717a;">If you didn't request this, you can safely ignore this email.</p>
+  </div>
+</body>
+</html>`, ttlMinutes, escapedURL, escapedURL)
+	fmt.Fprintf(&buf, "\r\n--%s--\r\n", boundary)
+
+	return buf.Bytes()
+}
+
+func buildEmailVerificationMessage(from, to, verifyURL string, ttlMinutes int, boundary string) []byte {
+	escapedURL := html.EscapeString(verifyURL)
+
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "From: URL Shortener <%s>\r\n", from)
+	fmt.Fprintf(&buf, "To: %s\r\n", to)
+	buf.WriteString("Subject: Verify your email address\r\n")
+	buf.WriteString("MIME-Version: 1.0\r\n")
+	fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", boundary)
+
+	fmt.Fprintf(&buf, "--%s\r\n", boundary)
+	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+	fmt.Fprintf(&buf, "Verify your URL Shortener account\n\n"+
+		"Thanks for signing up! Open the link below within %d minutes to verify your email and activate your account:\n\n"+
+		"%s\n\n"+
+		"If you did not create an account, you can safely ignore this email.\r\n\r\n", ttlMinutes, verifyURL)
+
+	fmt.Fprintf(&buf, "--%s\r\n", boundary)
+	buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n\r\n")
+	fmt.Fprintf(&buf, `<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:24px;background-color:#fafafa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#09090b;">
+  <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;padding:32px;">
+    <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#09090b;">Verify your email address</h1>
+    <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#52525b;">
+      Thanks for creating a URL Shortener account. Click the button below to verify your email and open your dashboard. This link expires in %d minutes.
+    </p>
+    <p style="margin:0 0 24px;">
+      <a href="%s" style="display:inline-block;background:#09090b;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px;">Verify email</a>
+    </p>
+    <p style="margin:0 0 8px;font-size:12px;color:#71717a;">Or copy and paste this URL into your browser:</p>
+    <p style="margin:0 0 20px;font-size:12px;word-break:break-all;color:#3f3f46;">%s</p>
+    <p style="margin:0;font-size:12px;color:#71717a;">If you didn't create this account, you can safely ignore this email.</p>
   </div>
 </body>
 </html>`, ttlMinutes, escapedURL, escapedURL)

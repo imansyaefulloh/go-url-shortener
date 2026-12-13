@@ -66,6 +66,9 @@ func TestUserRepository_Integration(t *testing.T) {
 	if u.CreatedAt.IsZero() {
 		t.Fatal("expected CreatedAt to be populated")
 	}
+	if u.VerifiedAt != nil || u.IsVerified() {
+		t.Fatalf("expected new user to be unverified, got %v", u.VerifiedAt)
+	}
 
 	byEmail, err := repo.FindByEmail(ctx, "ALICE+"+suffix+"@example.com ")
 	if err != nil {
@@ -113,5 +116,17 @@ func TestUserRepository_Integration(t *testing.T) {
 
 	if err := repo.UpdatePassword(ctx, "99999999-9999-4999-8999-999999999999", newHash); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("expected ErrUserNotFound for missing ID on UpdatePassword, got %v", err)
+	}
+
+	verifiedUser, err := repo.MarkVerified(ctx, userID)
+	if err != nil {
+		t.Fatalf("MarkVerified failed: %v", err)
+	}
+	if verifiedUser.VerifiedAt == nil || !verifiedUser.IsVerified() {
+		t.Fatalf("expected user to be verified after MarkVerified, got %+v", verifiedUser)
+	}
+
+	if _, err := repo.MarkVerified(ctx, "99999999-9999-4999-8999-999999999999"); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for missing ID on MarkVerified, got %v", err)
 	}
 }

@@ -39,6 +39,7 @@ type Config struct {
 	SMTPPassword       string
 	SMTPFrom             string
 	PasswordResetTTL     time.Duration
+	EmailVerificationTTL time.Duration
 	OTelTracesEnabled    bool
 	OTelOTLPEndpoint     string
 	OTelTraceSampleRatio float64
@@ -129,6 +130,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	} else {
 		cfg.PasswordResetTTL = time.Duration(resetTTLMinutes) * time.Minute
+	}
+	if verifyTTLMinutes, err := parsePositiveIntEnv("EMAIL_VERIFICATION_TTL_MINUTES", 60); err != nil {
+		return Config{}, err
+	} else {
+		cfg.EmailVerificationTTL = time.Duration(verifyTTLMinutes) * time.Minute
 	}
 
 	if cfg.OTelTracesEnabled, err = parseBoolEnv("OTEL_TRACES_ENABLED", true); err != nil {

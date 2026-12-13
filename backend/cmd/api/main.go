@@ -160,6 +160,7 @@ func main() {
 	userRepo := repository.NewUserRepository(dbPool)
 	sessionStore := repository.NewSessionStore(redisClient)
 	resetTokenStore := repository.NewResetTokenStore(redisClient)
+	verifyTokenStore := repository.NewVerificationTokenStore(redisClient)
 	smtpMailer := mailer.NewSMTPMailer(mailer.SMTPConfig{
 		Host:     cfg.SMTPHost,
 		Port:     cfg.SMTPPort,
@@ -169,6 +170,7 @@ func main() {
 	})
 	authSvc := service.NewAuthService(userRepo, sessionStore, cfg.JWTSecret, logger)
 	authSvc.ConfigurePasswordReset(resetTokenStore, smtpMailer, cfg.BaseURL, cfg.PasswordResetTTL)
+	authSvc.ConfigureEmailVerification(verifyTokenStore, smtpMailer, cfg.BaseURL, cfg.EmailVerificationTTL)
 	authHandler := handler.NewAuthHandler(authSvc, cfg.CookieSecure, logger)
 
 	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, metrics, logger, cfg.BaseURL, cfg.AppEnv)
