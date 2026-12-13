@@ -154,4 +154,29 @@ describe('AuthPages', () => {
     await user.click(submitBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent(/network error/i);
   });
+
+  it.each(['/login', '/register', '/forgot-password'])(
+    'redirects authenticated user from %s to /dashboard',
+    async (guestPath) => {
+      localStorage.setItem('has_session', '1');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'jwt-restored',
+            user: { id: 'user-1', email: 'alice@example.com' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      vi.spyOn(apiClient, 'listLinks').mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: { items: [], total: 0, limit: 10, offset: 0 },
+      });
+
+      renderAtRoute(guestPath);
+
+      expect(await screen.findByRole('heading', { name: /dashboard/i })).toBeInTheDocument();
+    },
+  );
 });

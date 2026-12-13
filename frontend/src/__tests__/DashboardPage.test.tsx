@@ -227,17 +227,19 @@ describe('DashboardPage & ProtectedRoute', () => {
   it('logs out and redirects to /login', async () => {
     const user = userEvent.setup();
     await authenticateViaFetch();
-    const logoutSpy = vi.spyOn(apiClient, 'logout').mockImplementation(async () => {
-      localStorage.removeItem(HAS_SESSION_KEY);
-      resetApiClientForTests();
-    });
 
     renderApp('/dashboard');
 
     const logoutBtn = await screen.findByRole('button', { name: /log out/i });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     await user.click(logoutBtn);
 
-    expect(logoutSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/auth/logout',
+      expect.objectContaining({ method: 'POST' }),
+    );
     expect(await screen.findByRole('heading', { name: /log in/i })).toBeInTheDocument();
   });
 });
