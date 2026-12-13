@@ -382,6 +382,71 @@ docker compose up -d --scale backend=2
   2. Paste a PromQL query into the **Expression** box — e.g. `http_requests_total`, `redirect_cache_total`, or `pgxpool_total_conns` — click **Execute**, and switch to the **Graph** tab to view the chart.
   3. Check **Status -> Target health** (`http://localhost:9090/targets`) to verify all `backend` replicas are `UP`.
 
+### 4. How Data Flows to Grafana
+
+Prometheus acts as the time-series database (similar to InfluxDB) for all numeric metrics, and Loki stores structured logs. Grafana itself does not store data—it queries Prometheus (PromQL) and Loki (LogQL) to render charts and log panels.
+
+```mermaid
+flowchart LR
+    subgraph Traffic["1. Incoming Traffic"]
+        User["User / Browser"]
+        K6["k6 Load Test"]
+    end
+
+    subgraph App["2. Application & Data Layer"]
+        Nginx["Nginx Edge (:8088)"]
+        Backend["Go Backend Replicas (:8080)"]
+        Redis["Redis 7 (Cache / Rate Limit / Clicks)"]
+        PG["PostgreSQL 16 (Persistent DB)"]
+    end
+
+    subgraph Telemetry["3. Collection & Storage"]
+        MetricsEP["OTel Prometheus Endpoint (:9091/metrics)"]
+        DockerLogs["Docker JSON stdout"]
+        Alloy["Grafana Alloy"]
+        CAdvisor["cAdvisor (:8080)<br/>Container CPU/RAM"]
+        NodeExp["Node Exporter (:9100)<br/>Host CPU/RAM"]
+
+        Prom["Prometheus (:9090)<br/>Time-Series DB"]
+        Loki["Loki (:3100)<br/>Log Storage"]
+    end
+
+    subgraph UI["4. Visualization"]
+        Grafana["Grafana (:3000)<br/>Charts (PromQL) & Logs (LogQL)"]
+    end
+
+    User -->|"HTTP Request"| Nginx
+    K6 -->|"HTTP Requests"| Nginx
+    Nginx -->|"proxy_pass"| Backend
+    Backend <--> Redis
+    Backend <--> PG
+
+    Backend -->|"OTel SDK records counters & histograms"| MetricsEP
+    Prom -->|"Scrapes every 5s (Pull)"| MetricsEP
+    Prom -->|"Scrapes every 5s (Pull)"| CAdvisor
+    Prom -->|"Scrapes every 5s (Pull)"| NodeExp
+
+    K6 -->|"Remote Write (Push k6_vus)"| Prom
+
+    Backend -->|"slog JSON logs"| DockerLogs
+    DockerLogs -->|"Reads container logs"| Alloy
+    Alloy -->|"Pushes log streams"| Loki
+
+    Grafana -->|"PromQL queries (Charts)"| Prom
+    Grafana -->|"LogQL queries (Logs panel)"| Loki
+```
+
+Step-by-step for a redirect request (e.g., `GET /abc123`):
+1. **Request arrives:** A browser or `k6` hits `http://localhost:8088/abc123`; **Nginx** proxies it to one of the **Go Backend** replicas on `:8080`.
+2. **Backend handles request & records telemetry:**
+   - The handler checks rate limits, resolves `abc123` from **Redis** (or **PostgreSQL** on a miss), and returns `302 Found`.
+   - **Metrics:** The **OpenTelemetry Go SDK** increments in-memory counters and histograms exposed at internal `:9091/metrics`.
+   - **Logs:** The request logger (`slog`) writes one structured JSON line to `stdout` (`request_id`, `status`, `latency_ms`, `cache_status`).
+3. **Collection & storage:**
+   - **Prometheus** **pulls (scrapes)** `:9091/metrics` from every `backend` replica, plus **cAdvisor** and **Node Exporter**, every `5s` (`k6` also **pushes** `k6_vus` via remote-write during load tests).
+   - **Grafana Alloy** reads the Docker JSON logs and **pushes** them to **Loki**.
+4. **Visualization:** **Grafana** queries **Prometheus** (PromQL) for the RPS, latency, cache-hit, and CPU/RAM charts, and queries **Loki** (LogQL) for the live structured logs panel.
+
 ---
 
 ## Inspecting Redis
