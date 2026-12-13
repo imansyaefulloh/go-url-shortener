@@ -132,9 +132,12 @@ func main() {
 	}()
 
 	linkRepo := repository.NewLinkRepository(dbPool)
+	linkCache := repository.NewLinkCache(redisClient)
 	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, domain.NopMetrics{}, logger)
 	clickFlusher.Start()
 
+	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, domain.NopMetrics{}, logger, cfg.BaseURL, cfg.AppEnv)
+	linkHandler := handler.NewLinkHandler(linkSvc, cfg.BaseURL, logger)
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
 
 	r := chi.NewRouter()
@@ -147,6 +150,8 @@ func main() {
 
 	r.Get("/healthz", healthHandler.Healthz)
 	r.Get("/readyz", healthHandler.Readyz)
+	r.Post("/api/v1/links", linkHandler.Create)
+	r.Get("/{code}", linkHandler.Redirect)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

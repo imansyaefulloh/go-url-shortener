@@ -125,10 +125,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 7: Wire anonymous `POST /api/v1/links` and `GET /{code}` (`X-Cache`) handlers + tests
 **Description:** Implement and register `POST /api/v1/links` (snake_case JSON `{"original_url":"..."}` → `201` `{"id","code","short_url","original_url","click_count","expires_at","created_at"}` using `DecodeJSON` 64KB cap, anonymous 7-day TTL, auto Base62 code, rejecting anonymous `custom_alias` or `expires_at` with `401 Unauthorized` `AUTH_REQUIRED`) and `GET /{code}` (`302 Found`, `404 Not Found`, `410 Gone`, emitting `X-Cache: HIT | MISS | NEGATIVE`), plus unit tests in `link_test.go`.
 **Acceptance criteria:**
-- [ ] `POST /api/v1/links` accepts snake_case `original_url`, rejects anonymous `custom_alias` or `expires_at` with `401 Unauthorized` (`AUTH_REQUIRED`), and returns `201 Created` with `short_url` (from `BASE_URL`), `code`, and `expires_at` (`+7d` for anonymous).
-- [ ] `GET /{code}` returns `302` with `Location` and `X-Cache: HIT|MISS`, `410` for expired links, and `404` for missing/deleted links, emitting `X-Cache: NEGATIVE` on cached `404`/`410` responses.
+- [x] `POST /api/v1/links` accepts snake_case `original_url`, rejects anonymous `custom_alias` or `expires_at` with `401 Unauthorized` (`AUTH_REQUIRED`), and returns `201 Created` with `short_url` (from `BASE_URL`), `code`, and `expires_at` (`+7d` for anonymous).
+- [x] `GET /{code}` returns `302` with `Location` and `X-Cache: HIT|MISS`, `410` for expired links, and `404` for missing/deleted links, emitting `X-Cache: NEGATIVE` on cached `404`/`410` responses.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -run TestLinkHandler ./internal/handler/...`
+- [x] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -run TestLinkHandler ./internal/handler/...`
 **Dependencies:** Task 3, Task 6
 **Files likely touched:**
 - `backend/internal/handler/link.go`
@@ -137,8 +137,8 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 **Estimated scope:** Medium (3 files)
 
 ## Checkpoint: After Tasks 4–7 (Core Shorten & Redirect)
-- [ ] All unit and integration tests pass: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -tags=integration ./...`
-- [ ] Running `docker compose up -d --build backend; docker compose exec backend wget`: anonymous shorten → `302` redirect (`X-Cache`) → Redis cache hit → 15s/shutdown click drain verified
+- [x] All unit and integration tests pass: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -tags=integration ./...`
+- [x] Running `docker compose up -d --build backend; docker compose exec backend wget`: anonymous shorten → `302` redirect (`X-Cache`) → Redis cache hit → 15s/shutdown click drain verified
 
 ---
 
