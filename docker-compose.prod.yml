@@ -41,6 +41,12 @@ services:
   alloy:
     mem_limit: 128m
 
+  cadvisor:
+    mem_limit: 128m
+
+  node-exporter:
+    mem_limit: 64m
+
   grafana:
     mem_limit: 256m
     environment:

@@ -368,6 +368,7 @@ docker compose up -d --scale backend=2
      - **Rate Limit Rejections (`429/s`)** (`rate_limit_rejected_total`)
      - **Idempotency Replays (`5m`)** (`idempotency_replay_total`)
      - **Click Flush Lag (`max(click_flush_lag_seconds)`)** & **Click Events Dropped (`5m`)** (`click_events_dropped_total`)
+     - **Container CPU & Memory Usage** (`cAdvisor`) & **Host CPU & Memory Usage** (`Node Exporter`)
      - **PostgreSQL `pgxpool` Connections** (`pgxpool_*`) & **Backend Structured Logs** (Loki, filterable by `request_id`)
   4. **Why some panels show "No data" when idle:** `Active k6 VUs` only populates while `k6` is running; `Rate Limit Rejections`, `Idempotency Replays`, and `Click Events Dropped` only appear when those events occur; and `rate(...[1m])` panels (RPS / Latency) drop back to `0` 1 minute after manual clicks stop.
 
