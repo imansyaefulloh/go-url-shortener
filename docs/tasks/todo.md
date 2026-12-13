@@ -79,10 +79,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 4: Implement PostgreSQL Link repository
 **Description:** Implement `LinkRepository` using `pgxpool` with per-query `2s` context timeouts for `Create`, `FindByCode`, `FindByID`, `ListByUser` (paginated), `SoftDelete`, and `IncrementClicksBatch` (`WHERE id = $2`, keyed by immutable `link_id`), plus integration tests (`//go:build integration`, `t.Fatal` if `DATABASE_URL` is unset) against live Compose Postgres.
 **Acceptance criteria:**
-- [ ] Queries filter `deleted_at IS NULL` and map unique constraint violations on `links_code_key` (`code UNIQUE NOT NULL`) to `domain.ErrAliasTaken` (permanent non-reuse of deleted aliases).
-- [ ] `IncrementClicksBatch` atomically adds deltas to link rows by immutable `id` (`WHERE id = $2`) in a single batch/transaction.
+- [x] Queries filter `deleted_at IS NULL` and map unique constraint violations on `links_code_key` (`code UNIQUE NOT NULL`) to `domain.ErrAliasTaken` (permanent non-reuse of deleted aliases).
+- [x] `IncrementClicksBatch` atomically adds deltas to link rows by immutable `id` (`WHERE id = $2`) in a single batch/transaction.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Tests pass against live DB: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/repository/...`
+- [x] Tests pass against live DB: `docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/repository/...`
 **Dependencies:** Task 2
 **Files likely touched:**
 - `backend/internal/repository/link_pg.go`
