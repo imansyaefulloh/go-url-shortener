@@ -218,10 +218,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 12: Scaffold Vite + React + TypeScript + Tailwind, Vite dev proxy & API client (`multi-tab` `401`/`logout` + `has_session` mount refresh) + tests
 **Description:** Initialize `frontend/` with Vite 6, React 19, TypeScript (`strict: true`), React Router v7, Tailwind CSS v4, Vitest/RTL setup, `frontend/vite.config.ts` (proxying `/api` to `http://127.0.0.1:8080` + `VITE_API_BASE_URL` for local dev), a centralized typed snake_case API client (`credentials: 'include'`, forwarding caller-provided `Idempotency-Key` on `POST /api/v1/links`, and coalescing concurrent/multi-tab `401`s + `LOGOUT` broadcasts via `navigator.locks` + `BroadcastChannel('auth')` with an in-memory `refreshPromise` fallback and max 1 retry), `AuthProvider` running a silent `POST /api/v1/auth/refresh` on mount **only** when `localStorage` `has_session` is set (clearing `has_session` on `401`, keeping it on `503`; `isInitializing` flag), `generateUUID()` helper (non-HTTPS fallback), and `api.test.ts`.
 **Acceptance criteria:**
-- [ ] `npm run build` and `npm run lint` succeed with zero TypeScript/ESLint errors.
-- [ ] `api.test.ts` proves caller-supplied `Idempotency-Key` is forwarded, anonymous mount (`has_session` unset) makes **zero** `/refresh` calls, `/refresh` `401` clears `has_session`, and tests both `navigator.locks` + `BroadcastChannel` (`REFRESH` & `LOGOUT` mocked in Vitest/jsdom) and the in-memory `refreshPromise` fallback.
+- [x] `npm run build` and `npm run lint` succeed with zero TypeScript/ESLint errors.
+- [x] `api.test.ts` proves caller-supplied `Idempotency-Key` is forwarded, anonymous mount (`has_session` unset) makes **zero** `/refresh` calls, `/refresh` `401` clears `has_session`, and tests both `navigator.locks` + `BroadcastChannel` (`REFRESH` & `LOGOUT` mocked in Vitest/jsdom) and the in-memory `refreshPromise` fallback.
 **Verification (PowerShell 5.1):**
-- [ ] Tests & build pass: `Set-Location frontend; npm test -- --run; npm run build; npm run lint; Set-Location ..`
+- [x] Tests & build pass: `Set-Location frontend; npm test -- --run; npm run build; npm run lint; Set-Location ..`
 **Dependencies:** None
 **Files likely touched:**
 - `frontend/package.json`
