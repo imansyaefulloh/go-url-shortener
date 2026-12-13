@@ -24,6 +24,9 @@ import (
 type stubLinkService struct {
 	createFn  func(ctx context.Context, in service.CreateLinkInput) (*domain.Link, error)
 	resolveFn func(ctx context.Context, code string) (string, string, error)
+	listFn    func(ctx context.Context, userID string, limit, offset int) ([]domain.Link, int, error)
+	getByIDFn func(ctx context.Context, id, userID string) (*domain.Link, error)
+	deleteFn  func(ctx context.Context, id, userID string) error
 	createHit bool
 }
 
@@ -40,6 +43,27 @@ func (s *stubLinkService) Resolve(ctx context.Context, code string) (string, str
 		return s.resolveFn(ctx, code)
 	}
 	return "", "", errors.New("unexpected Resolve call")
+}
+
+func (s *stubLinkService) ListByUser(ctx context.Context, userID string, limit, offset int) ([]domain.Link, int, error) {
+	if s.listFn != nil {
+		return s.listFn(ctx, userID, limit, offset)
+	}
+	return nil, 0, errors.New("unexpected ListByUser call")
+}
+
+func (s *stubLinkService) GetByID(ctx context.Context, id, userID string) (*domain.Link, error) {
+	if s.getByIDFn != nil {
+		return s.getByIDFn(ctx, id, userID)
+	}
+	return nil, errors.New("unexpected GetByID call")
+}
+
+func (s *stubLinkService) Delete(ctx context.Context, id, userID string) error {
+	if s.deleteFn != nil {
+		return s.deleteFn(ctx, id, userID)
+	}
+	return errors.New("unexpected Delete call")
 }
 
 func newLinkTestRouter(svc handler.LinkService, baseURL string) http.Handler {

@@ -1,0 +1,459 @@
+package handler_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/handler"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/repository"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/service"
+)
+
+type stubAuthService struct {
+	registerFn func(ctx context.Context, email, password string) (*service.AuthResult, error)
+	loginFn    func(ctx context.Context, email, password string) (*service.AuthResult, error)
+	refreshFn  func(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
+	logoutFn   func(ctx context.Context, rawRefreshToken string) error
+}
+
+func (s *stubAuthService) Register(ctx context.Context, email, password string) (*service.AuthResult, error) {
+	if s.registerFn != nil {
+		return s.registerFn(ctx, email, password)
+	}
+	return nil, errors.New("unexpected Register call")
+}
+
+func (s *stubAuthService) Login(ctx context.Context, email, password string) (*service.AuthResult, error) {
+	if s.loginFn != nil {
+		return s.loginFn(ctx, email, password)
+	}
+	return nil, errors.New("unexpected Login call")
+}
+
+func (s *stubAuthService) Refresh(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error) {
+	if s.refreshFn != nil {
+		return s.refreshFn(ctx, rawRefreshToken)
+	}
+	return nil, errors.New("unexpected Refresh call")
+}
+
+func (s *stubAuthService) Logout(ctx context.Context, rawRefreshToken string) error {
+	if s.logoutFn != nil {
+		return s.logoutFn(ctx, rawRefreshToken)
+	}
+	return nil
+}
+
+type stubTokenVerifier struct{}
+
+func (stubTokenVerifier) VerifyAccessToken(tok string) (*service.AccessClaims, error) {
+	if tok == "valid-user-jwt" {
+		return &service.AccessClaims{UserID: "11111111-1111-4111-8111-111111111111", Email: "alice@example.com"}, nil
+	}
+	return nil, domain.ErrInvalidToken
+}
+
+func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
+	for _, c := range cookies {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestAuthHandler(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	newRouter := func(svc handler.AuthService) http.Handler {
+		h := handler.NewAuthHandler(svc, false, logger)
+		r := chi.NewRouter()
+		r.Use(middleware.RequestID)
+		r.Use(middleware.BodySizeLimit(middleware.MaxBodyBytes))
+		r.Post("/api/v1/auth/register", h.Register)
+		r.Post("/api/v1/auth/login", h.Login)
+		r.Post("/api/v1/auth/refresh", h.Refresh)
+		r.Post("/api/v1/auth/logout", h.Logout)
+		return r
+	}
+
+	t.Run("register returns 201 with access_token and HttpOnly refresh cookie", func(t *testing.T) {
+		router := newRouter(&stubAuthService{
+			registerFn: func(_ context.Context, email, password string) (*service.AuthResult, error) {
+				if email != "alice@example.com" || password != "password123" {
+					t.Fatalf("unexpected credentials: %q", email)
+				}
+				return &service.AuthResult{
+					AccessToken:  "jwt-access-1",
+					RefreshToken: "raw-refresh-1",
+					User:         service.AuthUser{ID: "u-1", Email: "alice@example.com"},
+				}, nil
+			},
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"email":"alice@example.com","password":"password123"}`))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["access_token"] != "jwt-access-1" {
+			t.Fatalf("unexpected access_token: %v", body["access_token"])
+		}
+		cookie := findCookie(rec.Result().Cookies(), handler.RefreshCookieName)
+		if cookie == nil || cookie.Value != "raw-refresh-1" || !cookie.HttpOnly || cookie.Path != "/api/v1/auth" || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != 7*24*60*60 {
+			t.Fatalf("unexpected refresh cookie: %+v", cookie)
+		}
+	})
+
+	t.Run("register maps ErrEmailTaken to 409 and ErrServiceBusy to 503 with Retry-After 1", func(t *testing.T) {
+		routerConflict := newRouter(&stubAuthService{
+			registerFn: func(context.Context, string, string) (*service.AuthResult, error) {
+				return nil, domain.ErrEmailTaken
+			},
+		})
+		rec1 := httptest.NewRecorder()
+		routerConflict.ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"email":"a@b.com","password":"password123"}`)))
+		if rec1.Code != http.StatusConflict {
+			t.Fatalf("expected 409, got %d", rec1.Code)
+		}
+
+		routerBusy := newRouter(&stubAuthService{
+			registerFn: func(context.Context, string, string) (*service.AuthResult, error) {
+				return nil, domain.ErrServiceBusy
+			},
+		})
+		rec2 := httptest.NewRecorder()
+		routerBusy.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", strings.NewReader(`{"email":"a@b.com","password":"password123"}`)))
+		if rec2.Code != http.StatusServiceUnavailable || rec2.Header().Get("Retry-After") != "1" {
+			t.Fatalf("expected 503 + Retry-After: 1, got %d (%q)", rec2.Code, rec2.Header().Get("Retry-After"))
+		}
+	})
+
+	t.Run("login returns 200, 401 on invalid creds, 503 + Retry-After 1 on ErrServiceBusy", func(t *testing.T) {
+		router := newRouter(&stubAuthService{
+			loginFn: func(_ context.Context, email, _ string) (*service.AuthResult, error) {
+				switch email {
+				case "ok@example.com":
+					return &service.AuthResult{
+						AccessToken:  "jwt-2",
+						RefreshToken: "refresh-2",
+						User:         service.AuthUser{ID: "u-2", Email: "ok@example.com"},
+					}, nil
+				case "busy@example.com":
+					return nil, domain.ErrServiceBusy
+				default:
+					return nil, domain.ErrInvalidCredentials
+				}
+			},
+		})
+
+		recOK := httptest.NewRecorder()
+		router.ServeHTTP(recOK, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"ok@example.com","password":"password123"}`)))
+		if recOK.Code != http.StatusOK || findCookie(recOK.Result().Cookies(), handler.RefreshCookieName) == nil {
+			t.Fatalf("expected 200 with cookie, got %d", recOK.Code)
+		}
+
+		recBad := httptest.NewRecorder()
+		router.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"bad@example.com","password":"password123"}`)))
+		if recBad.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d", recBad.Code)
+		}
+
+		recBusy := httptest.NewRecorder()
+		router.ServeHTTP(recBusy, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"busy@example.com","password":"password123"}`)))
+		if recBusy.Code != http.StatusServiceUnavailable || recBusy.Header().Get("Retry-After") != "1" {
+			t.Fatalf("expected 503 + Retry-After: 1, got %d", recBusy.Code)
+		}
+	})
+
+	t.Run("refresh rotates cookie, returns 401 on invalid/missing cookie, 503 on store unavailable", func(t *testing.T) {
+		router := newRouter(&stubAuthService{
+			refreshFn: func(_ context.Context, tok string) (*service.AuthResult, error) {
+				switch tok {
+				case "good-refresh":
+					return &service.AuthResult{
+						AccessToken:  "jwt-3",
+						RefreshToken: "rotated-refresh",
+						User:         service.AuthUser{ID: "u-3", Email: "c@example.com"},
+					}, nil
+				case "redis-down":
+					return nil, domain.ErrSessionStoreUnavailable
+				default:
+					return nil, domain.ErrInvalidToken
+				}
+			},
+		})
+
+		// Missing cookie.
+		recMissing := httptest.NewRecorder()
+		router.ServeHTTP(recMissing, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil))
+		if recMissing.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when cookie missing, got %d", recMissing.Code)
+		}
+
+		// Valid cookie rotates.
+		reqGood := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+		reqGood.AddCookie(&http.Cookie{Name: handler.RefreshCookieName, Value: "good-refresh"})
+		recGood := httptest.NewRecorder()
+		router.ServeHTTP(recGood, reqGood)
+		if recGood.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", recGood.Code)
+		}
+		if c := findCookie(recGood.Result().Cookies(), handler.RefreshCookieName); c == nil || c.Value != "rotated-refresh" {
+			t.Fatalf("expected rotated cookie, got %+v", c)
+		}
+
+		// Invalid cookie clears cookie and returns 401.
+		reqBad := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+		reqBad.AddCookie(&http.Cookie{Name: handler.RefreshCookieName, Value: "stale"})
+		recBad := httptest.NewRecorder()
+		router.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d", recBad.Code)
+		}
+		if c := findCookie(recBad.Result().Cookies(), handler.RefreshCookieName); c == nil || c.MaxAge >= 0 {
+			t.Fatalf("expected cleared cookie on 401, got %+v", c)
+		}
+
+		// Redis down returns 503 without clearing cookie.
+		reqDown := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+		reqDown.AddCookie(&http.Cookie{Name: handler.RefreshCookieName, Value: "redis-down"})
+		recDown := httptest.NewRecorder()
+		router.ServeHTTP(recDown, reqDown)
+		if recDown.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", recDown.Code)
+		}
+	})
+
+	t.Run("logout clears cookie and fails open with 204", func(t *testing.T) {
+		var sawToken string
+		router := newRouter(&stubAuthService{
+			logoutFn: func(_ context.Context, tok string) error {
+				sawToken = tok
+				return errors.New("unexpected redis error")
+			},
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+		req.AddCookie(&http.Cookie{Name: handler.RefreshCookieName, Value: "tok-bye"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204, got %d", rec.Code)
+		}
+		if sawToken != "tok-bye" {
+			t.Fatalf("expected logout token tok-bye, got %q", sawToken)
+		}
+		if c := findCookie(rec.Result().Cookies(), handler.RefreshCookieName); c == nil || c.MaxAge >= 0 {
+			t.Fatalf("expected cleared cookie, got %+v", c)
+		}
+	})
+}
+
+func TestLinkCRUD(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	t.Run("authenticated POST supports custom_alias and future expires_at and rejects invalid JWT", func(t *testing.T) {
+		svc := &stubLinkService{
+			createFn: func(_ context.Context, in service.CreateLinkInput) (*domain.Link, error) {
+				if in.UserID == nil || *in.UserID != "11111111-1111-4111-8111-111111111111" {
+					t.Fatalf("expected authenticated userID, got %v", in.UserID)
+				}
+				if in.CustomAlias != "my-link" {
+					t.Fatalf("expected custom_alias my-link, got %q", in.CustomAlias)
+				}
+				return &domain.Link{
+					ID:          "22222222-2222-4222-8222-222222222222",
+					UserID:      in.UserID,
+					Code:        in.CustomAlias,
+					OriginalURL: in.OriginalURL,
+					ExpiresAt:   in.ExpiresAt,
+					CreatedAt:   now,
+				}, nil
+			},
+		}
+
+		h := handler.NewLinkHandler(svc, "http://localhost:8088", logger)
+		r := chi.NewRouter()
+		r.Use(middleware.RequestID)
+		r.With(middleware.OptionalAuth(stubTokenVerifier{})).Post("/api/v1/links", h.Create)
+
+		future := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"original_url":"https://example.com","custom_alias":"my-link","expires_at":"`+future+`"}`))
+		req.Header.Set("Authorization", "Bearer valid-user-jwt")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		reqBadJWT := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"original_url":"https://example.com"}`))
+		reqBadJWT.Header.Set("Authorization", "Bearer invalid-jwt")
+		recBadJWT := httptest.NewRecorder()
+		r.ServeHTTP(recBadJWT, reqBadJWT)
+		if recBadJWT.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on invalid JWT, got %d", recBadJWT.Code)
+		}
+	})
+
+	t.Run("GET /api/v1/links validates pagination and returns empty items slice", func(t *testing.T) {
+		svc := &stubLinkService{
+			listFn: func(_ context.Context, userID string, limit, offset int) ([]domain.Link, int, error) {
+				if userID != "11111111-1111-4111-8111-111111111111" {
+					t.Fatalf("unexpected userID %q", userID)
+				}
+				if limit == 20 && offset == 0 {
+					return nil, 0, nil
+				}
+				return []domain.Link{{ID: "id-1", Code: "c1", OriginalURL: "https://example.com", CreatedAt: now}}, 1, nil
+			},
+		}
+		h := handler.NewLinkHandler(svc, "http://localhost:8088", logger)
+		r := chi.NewRouter()
+		r.Use(middleware.RequestID)
+		r.Use(middleware.RequireAuth(stubTokenVerifier{}))
+		r.Get("/api/v1/links", h.List)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil)
+		req.Header.Set("Authorization", "Bearer valid-user-jwt")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), `"items":[]`) {
+			t.Fatalf("expected empty JSON array items:[], got %s", rec.Body.String())
+		}
+
+		for _, badQuery := range []string{"?limit=0", "?limit=101", "?limit=abc", "?offset=-1"} {
+			reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/links"+badQuery, nil)
+			reqBad.Header.Set("Authorization", "Bearer valid-user-jwt")
+			recBad := httptest.NewRecorder()
+			r.ServeHTTP(recBad, reqBad)
+			if recBad.Code != http.StatusBadRequest {
+				t.Fatalf("query=%s: expected 400, got %d", badQuery, recBad.Code)
+			}
+		}
+	})
+
+	t.Run("GET and DELETE /api/v1/links/{id} validate UUID and DELETE overwrites EXPIRED cache with NOT_FOUND", func(t *testing.T) {
+		svc := &stubLinkService{
+			getByIDFn: func(_ context.Context, id, _ string) (*domain.Link, error) {
+				if id == "22222222-2222-4222-8222-222222222222" {
+					return &domain.Link{ID: id, Code: "abc1234", OriginalURL: "https://example.com", CreatedAt: now}, nil
+				}
+				return nil, domain.ErrLinkNotFound
+			},
+			deleteFn: func(_ context.Context, id, _ string) error {
+				if id == "22222222-2222-4222-8222-222222222222" {
+					return nil
+				}
+				return domain.ErrLinkNotFound
+			},
+		}
+		h := handler.NewLinkHandler(svc, "http://localhost:8088", logger)
+		r := chi.NewRouter()
+		r.Use(middleware.RequestID)
+		r.Use(middleware.RequireAuth(stubTokenVerifier{}))
+		r.Get("/api/v1/links/{id}", h.Get)
+		r.Delete("/api/v1/links/{id}", h.Delete)
+
+		// Malformed UUID -> 400.
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			req := httptest.NewRequest(method, "/api/v1/links/not-a-uuid", nil)
+			req.Header.Set("Authorization", "Bearer valid-user-jwt")
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s malformed UUID: expected 400, got %d", method, rec.Code)
+			}
+		}
+
+		// Valid UUID not owned -> 404.
+		req404 := httptest.NewRequest(http.MethodGet, "/api/v1/links/33333333-3333-4333-8333-333333333333", nil)
+		req404.Header.Set("Authorization", "Bearer valid-user-jwt")
+		rec404 := httptest.NewRecorder()
+		r.ServeHTTP(rec404, req404)
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d", rec404.Code)
+		}
+
+		// Valid DELETE -> 204.
+		reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/links/22222222-2222-4222-8222-222222222222", nil)
+		reqDel.Header.Set("Authorization", "Bearer valid-user-jwt")
+		recDel := httptest.NewRecorder()
+		r.ServeHTTP(recDel, reqDel)
+		if recDel.Code != http.StatusNoContent {
+			t.Fatalf("expected 204, got %d", recDel.Code)
+		}
+
+		// Verify service.LinkService.Delete replaces cached EXPIRED sentinel with NOT_FOUND.
+		cache := &memoryLinkCache{entries: map[string]*repository.CachedLink{
+			"expcode": {Expired: true},
+		}}
+		repo := &memoryLinkRepo{softDeleteCode: "expcode"}
+		realSvc := service.NewLinkService(repo, cache, nil, domain.NopMetrics{}, logger, "http://localhost:8088", "development")
+		if err := realSvc.Delete(context.Background(), "22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111"); err != nil {
+			t.Fatalf("realSvc.Delete failed: %v", err)
+		}
+		if entry := cache.entries["expcode"]; entry == nil || !entry.NotFound || entry.Expired {
+			t.Fatalf("expected EXPIRED sentinel to be replaced with NOT_FOUND, got %+v", entry)
+		}
+	})
+}
+
+type memoryLinkCache struct {
+	entries map[string]*repository.CachedLink
+}
+
+func (m *memoryLinkCache) GetLink(_ context.Context, code string) (*repository.CachedLink, string, error) {
+	if e, ok := m.entries[code]; ok {
+		return e, "hit", nil
+	}
+	return nil, "miss", nil
+}
+func (m *memoryLinkCache) SetLinkNX(context.Context, *domain.Link, time.Duration) error { return nil }
+func (m *memoryLinkCache) SetNotFoundNX(context.Context, string, time.Duration) error { return nil }
+func (m *memoryLinkCache) SetExpiredNX(context.Context, string, time.Duration) error  { return nil }
+func (m *memoryLinkCache) SetLink(context.Context, *domain.Link, time.Duration) error { return nil }
+func (m *memoryLinkCache) SetNotFound(_ context.Context, code string, _ time.Duration) error {
+	m.entries[code] = &repository.CachedLink{NotFound: true}
+	return nil
+}
+func (m *memoryLinkCache) DelLink(context.Context, string) error { return nil }
+
+type memoryLinkRepo struct {
+	softDeleteCode string
+}
+
+func (r *memoryLinkRepo) Create(context.Context, *domain.Link) error                { return nil }
+func (r *memoryLinkRepo) FindByCode(context.Context, string) (*domain.Link, error)  { return nil, domain.ErrLinkNotFound }
+func (r *memoryLinkRepo) FindByID(context.Context, string, string) (*domain.Link, error) {
+	return nil, domain.ErrLinkNotFound
+}
+func (r *memoryLinkRepo) ListByUser(context.Context, string, int, int) ([]domain.Link, int, error) {
+	return nil, 0, nil
+}
+func (r *memoryLinkRepo) SoftDelete(context.Context, string, string) (string, error) {
+	return r.softDeleteCode, nil
+}

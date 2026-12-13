@@ -5,19 +5,29 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/service"
+)
+
+const (
+	defaultListLimit = 20
+	maxListLimit     = 100
 )
 
 // LinkService defines link operations required by LinkHandler.
 type LinkService interface {
 	Create(ctx context.Context, in service.CreateLinkInput) (*domain.Link, error)
 	Resolve(ctx context.Context, code string) (string, string, error)
+	ListByUser(ctx context.Context, userID string, limit, offset int) ([]domain.Link, int, error)
+	GetByID(ctx context.Context, id, userID string) (*domain.Link, error)
+	Delete(ctx context.Context, id, userID string) error
 }
 
 // LinkHandler handles HTTP link creation and short-code redirection.
@@ -63,6 +73,9 @@ func (h *LinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userID *string
+	if uid, ok := middleware.GetAuthUserID(r.Context()); ok {
+		userID = &uid
+	}
 	if userID == nil && (strings.TrimSpace(req.CustomAlias) != "" || (req.ExpiresAt != nil && strings.TrimSpace(*req.ExpiresAt) != "")) {
 		WriteError(w, r, http.StatusUnauthorized, "AUTH_REQUIRED", "Authentication is required to set a custom alias or expiration.")
 		return
@@ -129,6 +142,135 @@ func (h *LinkHandler) Redirect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, originalURL, http.StatusFound)
+}
+
+type listLinksResponse struct {
+	Items  []linkResponse `json:"items"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
+}
+
+// List handles GET /api/v1/links for the authenticated user.
+func (h *LinkHandler) List(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetAuthUserID(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication is required.")
+		return
+	}
+
+	limit := defaultListLimit
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 1 || n > maxListLimit {
+			WriteError(w, r, http.StatusBadRequest, "INVALID_PAGINATION", "limit must be between 1 and 100.")
+			return
+		}
+		limit = n
+	}
+
+	offset := 0
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
+		n, err := strconv.Atoi(rawOffset)
+		if err != nil || n < 0 {
+			WriteError(w, r, http.StatusBadRequest, "INVALID_PAGINATION", "offset must be a non-negative integer.")
+			return
+		}
+		offset = n
+	}
+
+	links, total, err := h.svc.ListByUser(r.Context(), userID, limit, offset)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to list links", slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list links.")
+		return
+	}
+
+	items := make([]linkResponse, 0, len(links))
+	for i := range links {
+		items = append(items, h.toLinkResponse(&links[i]))
+	}
+	WriteJSON(w, http.StatusOK, listLinksResponse{
+		Items:  items,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
+}
+
+// Get handles GET /api/v1/links/{id} for the authenticated owner.
+func (h *LinkHandler) Get(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetAuthUserID(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication is required.")
+		return
+	}
+
+	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "Link ID must be a valid UUID.")
+		return
+	}
+
+	link, err := h.svc.GetByID(r.Context(), id, userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrLinkNotFound) {
+			WriteError(w, r, http.StatusNotFound, "LINK_NOT_FOUND", "Short link not found.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to get link", slog.String("link_id", id), slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to get short link.")
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, h.toLinkResponse(link))
+}
+
+// Delete handles DELETE /api/v1/links/{id} for the authenticated owner.
+func (h *LinkHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetAuthUserID(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication is required.")
+		return
+	}
+
+	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "Link ID must be a valid UUID.")
+		return
+	}
+
+	if err := h.svc.Delete(r.Context(), id, userID); err != nil {
+		if errors.Is(err, domain.ErrLinkNotFound) {
+			WriteError(w, r, http.StatusNotFound, "LINK_NOT_FOUND", "Short link not found.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to delete link", slog.String("link_id", id), slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to delete short link.")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func isValidUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *LinkHandler) toLinkResponse(link *domain.Link) linkResponse {

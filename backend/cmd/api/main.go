@@ -136,6 +136,11 @@ func main() {
 	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, domain.NopMetrics{}, logger)
 	clickFlusher.Start()
 
+	userRepo := repository.NewUserRepository(dbPool)
+	sessionStore := repository.NewSessionStore(redisClient)
+	authSvc := service.NewAuthService(userRepo, sessionStore, cfg.JWTSecret, logger)
+	authHandler := handler.NewAuthHandler(authSvc, cfg.CookieSecure, logger)
+
 	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, domain.NopMetrics{}, logger, cfg.BaseURL, cfg.AppEnv)
 	linkHandler := handler.NewLinkHandler(linkSvc, cfg.BaseURL, logger)
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
@@ -150,7 +155,20 @@ func main() {
 
 	r.Get("/healthz", healthHandler.Healthz)
 	r.Get("/readyz", healthHandler.Readyz)
-	r.Post("/api/v1/links", linkHandler.Create)
+
+	r.Post("/api/v1/auth/register", authHandler.Register)
+	r.Post("/api/v1/auth/login", authHandler.Login)
+	r.Post("/api/v1/auth/refresh", authHandler.Refresh)
+	r.Post("/api/v1/auth/logout", authHandler.Logout)
+
+	r.With(middleware.OptionalAuth(authSvc)).Post("/api/v1/links", linkHandler.Create)
+	r.Group(func(pr chi.Router) {
+		pr.Use(middleware.RequireAuth(authSvc))
+		pr.Get("/api/v1/links", linkHandler.List)
+		pr.Get("/api/v1/links/{id}", linkHandler.Get)
+		pr.Delete("/api/v1/links/{id}", linkHandler.Delete)
+	})
+
 	r.Get("/{code}", linkHandler.Redirect)
 
 	srv := &http.Server{
