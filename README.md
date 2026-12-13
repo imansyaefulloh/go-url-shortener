@@ -1,6 +1,6 @@
 # URL Shortener
 
-A decoupled, horizontally scalable full-stack URL shortener built with **Go**, **React (Vite + TypeScript + Tailwind CSS)**, **PostgreSQL 16**, **Redis 7**, **Nginx**, and a full **Prometheus + Loki + Grafana Alloy + Grafana** observability stack.
+A decoupled, horizontally scalable full-stack URL shortener built with **Go**, **React (Vite + TypeScript + Tailwind CSS)**, **PostgreSQL 16**, **Redis 7**, **Nginx**, and a full **Prometheus + Loki + Grafana Alloy + Grafana Tempo + Grafana** observability stack.
 
 Designed for single-developer maintainability and high-throughput redirect workloads on a 2 vCPU / 8 GB RAM VPS.
 
@@ -15,7 +15,7 @@ Designed for single-developer maintainability and high-throughput redirect workl
 - **Redis-Backed Idempotency (`Idempotency-Key`):** `POST /api/v1/links` supports `SET NX` in-flight locking (`30s` TTL), `409` on concurrent duplicates, `422` on payload SHA-256 mismatch, and `24h` replay of `201 Created` responses.
 - **Authentication & Session Rotation:** Argon2id password hashing (capped by a per-replica concurrency semaphore of `8`), `15m` HS256 JWT access tokens in memory, and `7d` opaque refresh tokens in `HttpOnly; SameSite=Lax` cookies with atomic Redis Lua rotation (`session:{sha256}`).
 - **Horizontal Scaling:** Run `--scale backend=2` (or more) with zero port conflicts; Nginx uses `resolver 127.0.0.11` and `upstream backend_pool { zone ...; server backend:8080 resolve; keepalive 64; }`, while Prometheus scrapes all replicas via `dns_sd_configs` on internal `:9091/metrics`.
-- **Production Observability:** OpenTelemetry Go SDK -> Prometheus (`:9091/metrics` + `k6` remote-write), structured `slog` JSON logs -> Grafana Alloy -> Loki (`168h` retention), and a pre-provisioned **URL Shortener Observability** Grafana dashboard.
+- **Production Observability:** OpenTelemetry Go SDK -> Prometheus (`:9091/metrics` + `k6` remote-write), OTLP/HTTP traces -> **Grafana Tempo** (`http://tempo:4318`), structured `slog` JSON logs (with `trace_id`/`span_id`) -> Grafana Alloy -> Loki (`168h` retention), and a pre-provisioned **URL Shortener Observability** Grafana dashboard.
 
 ---
 
@@ -196,6 +196,9 @@ Copy `.env.example` to `.env` for custom local or production settings (`.env` is
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | `""` | Set SMTP relay credentials if required |
 | `SMTP_FROM` | `no-reply@urlshortener.local` | Set to your verified sender address |
 | `PASSWORD_RESET_TTL_MINUTES` | `15` | One-time password reset token TTL in minutes |
+| `OTEL_TRACES_ENABLED` | `true` | Enable/disable OpenTelemetry trace export |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://tempo:4318` | OTLP/HTTP collector endpoint (`Tempo` in Compose) |
+| `OTEL_TRACES_SAMPLER_RATIO` | `1.0` | Trace sampling ratio (`0.0`–`1.0`; `0.1` in `docker-compose.prod.yml`) |
 
 ---
 
@@ -381,6 +384,11 @@ docker compose up -d --scale backend=2
   1. Prometheus starts with an empty query bar (it is a query engine, not a dashboard).
   2. Paste a PromQL query into the **Expression** box — e.g. `http_requests_total`, `redirect_cache_total`, or `pgxpool_total_conns` — click **Execute**, and switch to the **Graph** tab to view the chart.
   3. Check **Status -> Target health** (`http://localhost:9090/targets`) to verify all `backend` replicas are `UP`.
+
+- **Distributed Traces in Grafana Tempo (`http://localhost:3000/explore`):**
+  1. Open Grafana **Explore** (`http://localhost:3000/explore`) and select the **Tempo** datasource.
+  2. Click **Search** (or filter by Service Name `url-shortener` / Span Name `GET /{code}`) to inspect request waterfalls (`HTTP` -> `LinkService.Resolve` -> `redis.GetLink` / `postgres.FindByCode` / `redis.SetLinkNX`, or `auth.argon2` / `smtp.SendPasswordReset`).
+  3. **Logs <-> Traces Correlation:** Every traced HTTP response includes an `X-Trace-ID` header, and backend JSON logs include `trace_id` and `span_id`. In **Loki** (`Explore`), expand any log line and click **TraceID** to jump straight into Tempo; in **Tempo**, click **Logs for this span** to jump to matching Loki logs.
 
 ### 4. How Data Flows to Grafana
 

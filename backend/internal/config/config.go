@@ -37,8 +37,11 @@ type Config struct {
 	SMTPPort           int
 	SMTPUsername       string
 	SMTPPassword       string
-	SMTPFrom           string
-	PasswordResetTTL   time.Duration
+	SMTPFrom             string
+	PasswordResetTTL     time.Duration
+	OTelTracesEnabled    bool
+	OTelOTLPEndpoint     string
+	OTelTraceSampleRatio float64
 }
 
 // Load parses and validates environment configuration.
@@ -58,6 +61,7 @@ func Load() (Config, error) {
 		SMTPUsername:      strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
 		SMTPPassword:      os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:          getEnvOrDefault("SMTP_FROM", "no-reply@urlshortener.local"),
+		OTelOTLPEndpoint:  getEnvOrDefault("OTEL_EXPORTER_OTLP_ENDPOINT", "http://tempo:4318"),
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -127,6 +131,13 @@ func Load() (Config, error) {
 		cfg.PasswordResetTTL = time.Duration(resetTTLMinutes) * time.Minute
 	}
 
+	if cfg.OTelTracesEnabled, err = parseBoolEnv("OTEL_TRACES_ENABLED", true); err != nil {
+		return Config{}, err
+	}
+	if cfg.OTelTraceSampleRatio, err = parseSampleRatioEnv("OTEL_TRACES_SAMPLER_RATIO", 1.0); err != nil {
+		return Config{}, err
+	}
+
 	return cfg, nil
 }
 
@@ -159,6 +170,18 @@ func parsePositiveIntEnv(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
 	}
 	return n, nil
+}
+
+func parseSampleRatioEnv(key string, fallback float64) (float64, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0.0 || f > 1.0 {
+		return 0, fmt.Errorf("%s must be a float between 0.0 and 1.0", key)
+	}
+	return f, nil
 }
 
 func splitCSV(raw string) []string {

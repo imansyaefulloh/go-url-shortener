@@ -27,6 +27,7 @@ type PublicRouterDeps struct {
 	LimitManage       func(http.Handler) http.Handler
 	LimitRedirect     func(http.Handler) http.Handler
 	Idempotency       func(http.Handler) http.Handler
+	TracingMiddleware func(http.Handler) http.Handler
 	MetricsMiddleware func(http.Handler) http.Handler
 	RequestTimeout    time.Duration
 }
@@ -36,6 +37,9 @@ func NewPublicRouter(deps PublicRouterDeps) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP(deps.TrustedProxyCIDRs))
+	if deps.TracingMiddleware != nil {
+		r.Use(deps.TracingMiddleware)
+	}
 	if deps.MetricsMiddleware != nil {
 		r.Use(deps.MetricsMiddleware)
 	}

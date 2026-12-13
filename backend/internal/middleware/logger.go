@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type statusRecorder struct {
@@ -34,7 +35,7 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
-			logger.Info("http_request",
+			attrs := []any{
 				"request_id", GetRequestID(ctx),
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -43,7 +44,15 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"cache_status", meta.CacheStatus,
 				"user_id", meta.UserID,
 				"ip", GetRealIP(ctx),
-			)
+			}
+			if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+				attrs = append(attrs,
+					"trace_id", sc.TraceID().String(),
+					"span_id", sc.SpanID().String(),
+				)
+			}
+
+			logger.Info("http_request", attrs...)
 		})
 	}
 }

@@ -135,4 +135,25 @@ func TestLoad_DevelopmentDefaultsAndValidation(t *testing.T) {
 			t.Fatal("expected error for PASSWORD_RESET_TTL_MINUTES=0")
 		}
 	})
+
+	t.Run("loads OTel tracing defaults and validates sampler ratio", func(t *testing.T) {
+		setBaseEnv(t)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+		if !cfg.OTelTracesEnabled || cfg.OTelOTLPEndpoint != "http://tempo:4318" || cfg.OTelTraceSampleRatio != 1.0 {
+			t.Fatalf("unexpected OTel tracing defaults: %+v", cfg)
+		}
+
+		t.Setenv("OTEL_TRACES_SAMPLER_RATIO", "-0.1")
+		if _, err := config.Load(); err == nil {
+			t.Fatal("expected error for negative OTEL_TRACES_SAMPLER_RATIO")
+		}
+
+		t.Setenv("OTEL_TRACES_SAMPLER_RATIO", "1.5")
+		if _, err := config.Load(); err == nil {
+			t.Fatal("expected error for OTEL_TRACES_SAMPLER_RATIO > 1.0")
+		}
+	})
 }

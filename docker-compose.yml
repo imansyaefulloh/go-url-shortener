@@ -7,6 +7,7 @@ volumes:
   redis_data: {}
   prometheus_data: {}
   loki_data: {}
+  tempo_data: {}
   grafana_data: {}
 
 services:
@@ -88,6 +89,9 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-no-reply@urlshortener.local}
       PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-15}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://tempo:4318}
+      OTEL_TRACES_SAMPLER_RATIO: ${OTEL_TRACES_SAMPLER_RATIO:-1.0}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -139,6 +143,16 @@ services:
     networks:
       - app
 
+  tempo:
+    image: grafana/tempo:2.7.2
+    command:
+      - -config.file=/etc/tempo/tempo-config.yml
+    volumes:
+      - ./infra/tempo/tempo-config.yml:/etc/tempo/tempo-config.yml:ro
+      - tempo_data:/var/tempo
+    networks:
+      - app
+
   grafana:
     image: grafana/grafana:11.5.2
     ports:
@@ -157,6 +171,7 @@ services:
     depends_on:
       - prometheus
       - loki
+      - tempo
     networks:
       - app
 

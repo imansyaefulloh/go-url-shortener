@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
@@ -110,6 +113,14 @@ func NewLinkService(
 
 // Create validates input, persists the link, and warms Redis.
 func (s *LinkService) Create(ctx context.Context, in CreateLinkInput) (*domain.Link, error) {
+	ctx, span := otel.Tracer("url-shortener/service/link").Start(ctx, "LinkService.Create",
+		trace.WithAttributes(
+			attribute.Bool("link.has_custom_alias", in.CustomAlias != ""),
+			attribute.Bool("link.authenticated", in.UserID != nil),
+		),
+	)
+	defer span.End()
+
 	now := s.now()
 	cleanURL, err := ValidateURL(in.OriginalURL, s.baseURL, s.appEnv)
 	if err != nil {
@@ -135,7 +146,10 @@ func (s *LinkService) Create(ctx context.Context, in CreateLinkInput) (*domain.L
 			OriginalURL: cleanURL,
 			ExpiresAt:   expiresAt,
 		}
-		if err := s.repo.Create(ctx, link); err != nil {
+		_, dbSpan := otel.Tracer("url-shortener/service/link").Start(ctx, "postgres.CreateLink")
+		err := s.repo.Create(ctx, link)
+		dbSpan.End()
+		if err != nil {
 			return nil, err
 		}
 		s.warmCacheOnCreate(ctx, link, now)
@@ -154,7 +168,9 @@ func (s *LinkService) Create(ctx context.Context, in CreateLinkInput) (*domain.L
 			OriginalURL: cleanURL,
 			ExpiresAt:   expiresAt,
 		}
+		_, dbSpan := otel.Tracer("url-shortener/service/link").Start(ctx, "postgres.CreateLink")
 		err = s.repo.Create(ctx, link)
+		dbSpan.End()
 		if errors.Is(err, domain.ErrAliasTaken) {
 			continue
 		}
@@ -169,23 +185,32 @@ func (s *LinkService) Create(ctx context.Context, in CreateLinkInput) (*domain.L
 
 // Resolve resolves a short code via Redis cache-aside with singleflight DB fallback.
 func (s *LinkService) Resolve(ctx context.Context, code string) (string, string, error) {
-	entry, cacheStatus, err := s.cache.GetLink(ctx, code)
+	linkTracer := otel.Tracer("url-shortener/service/link")
+	ctx, span := linkTracer.Start(ctx, "LinkService.Resolve")
+	defer span.End()
+
+	redisCtx, redisSpan := linkTracer.Start(ctx, "redis.GetLink")
+	entry, cacheStatus, err := s.cache.GetLink(redisCtx, code)
+	redisSpan.End()
 	if err != nil {
 		s.logger.WarnContext(ctx, "redis lookup failed, falling back to db",
 			slog.String("code", code), slog.Any("err", err))
 	}
 	if entry != nil {
 		if entry.NotFound {
+			span.SetAttributes(attribute.String("cache.status", cacheStatus))
 			s.metrics.RecordRedirectCache(ctx, cacheStatus)
 			domain.SetCacheStatusMeta(ctx, cacheStatus)
 			return "", cacheStatus, domain.ErrLinkNotFound
 		}
 		if entry.Expired || entry.IsExpired(s.now()) {
 			cacheStatus = "negative"
+			span.SetAttributes(attribute.String("cache.status", cacheStatus))
 			s.metrics.RecordRedirectCache(ctx, cacheStatus)
 			domain.SetCacheStatusMeta(ctx, cacheStatus)
 			return "", cacheStatus, domain.ErrLinkExpired
 		}
+		span.SetAttributes(attribute.String("cache.status", cacheStatus))
 		s.metrics.RecordRedirectCache(ctx, cacheStatus)
 		domain.SetCacheStatusMeta(ctx, cacheStatus)
 		s.clicks.RecordClickAsync(entry.ID)
@@ -196,7 +221,9 @@ func (s *LinkService) Resolve(ctx context.Context, code string) (string, string,
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), singleflightDBBudget)
 		defer cancel()
 
-		link, err := s.repo.FindByCode(dbCtx, code)
+		pgCtx, pgSpan := linkTracer.Start(dbCtx, "postgres.FindByCode")
+		link, err := s.repo.FindByCode(pgCtx, code)
+		pgSpan.End()
 		if errors.Is(err, domain.ErrLinkNotFound) {
 			_ = s.cache.SetNotFoundNX(dbCtx, code, negativeCacheTTL)
 			return nil, domain.ErrLinkNotFound
@@ -218,9 +245,12 @@ func (s *LinkService) Resolve(ctx context.Context, code string) (string, string,
 			}
 			ttl = min(ttl, rem)
 		}
-		_ = s.cache.SetLinkNX(dbCtx, link, ttl)
+		setCtx, setSpan := linkTracer.Start(dbCtx, "redis.SetLinkNX")
+		_ = s.cache.SetLinkNX(setCtx, link, ttl)
+		setSpan.End()
 		return resolvedLink{ID: link.ID, OriginalURL: link.OriginalURL}, nil
 	})
+	span.SetAttributes(attribute.String("cache.status", "miss"))
 	s.metrics.RecordRedirectCache(ctx, "miss")
 	domain.SetCacheStatusMeta(ctx, "miss")
 	if err != nil {

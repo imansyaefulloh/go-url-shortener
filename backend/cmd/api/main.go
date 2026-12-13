@@ -140,6 +140,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	tracer, err := observability.NewTracer(ctx, observability.TracingConfig{
+		Enabled:      cfg.OTelTracesEnabled,
+		ServiceName:  "url-shortener",
+		AppEnv:       cfg.AppEnv,
+		OTLPEndpoint: cfg.OTelOTLPEndpoint,
+		SampleRatio:  cfg.OTelTraceSampleRatio,
+	})
+	if err != nil {
+		logger.Warn("failed to initialize tracer; continuing with noop tracer", "error", err)
+		tracer = observability.NewNoopTracer()
+	}
+
 	linkRepo := repository.NewLinkRepository(dbPool)
 	linkCache := repository.NewLinkCache(redisClient)
 	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, metrics, logger)
@@ -187,6 +199,7 @@ func main() {
 		LimitManage:       rateLimiter.LimitByUser("auth_manage", cfg.RLAuthManageRPM),
 		LimitRedirect:     rateLimiter.LimitByIP("redirect", cfg.RLRedirectRPM),
 		Idempotency:       idempotency.Middleware,
+		TracingMiddleware: tracer.HTTPMiddleware,
 		MetricsMiddleware: metrics.HTTPMiddleware,
 	})
 
@@ -240,7 +253,8 @@ func main() {
 				err1 := srv.Shutdown(ctx)
 				err2 := metricsSrv.Shutdown(ctx)
 				err3 := metrics.Shutdown(ctx)
-				return errors.Join(err1, err2, err3)
+				err4 := tracer.Shutdown(ctx)
+				return errors.Join(err1, err2, err3, err4)
 			},
 			stopWorkers: clickFlusher.StopWorkers,
 			drainClicks: clickFlusher.DrainClicks,

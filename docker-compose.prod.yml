@@ -25,6 +25,7 @@ services:
       GOMEMLIMIT: 300MiB
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in prod}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required in prod}
+      OTEL_TRACES_SAMPLER_RATIO: ${OTEL_TRACES_SAMPLER_RATIO:-0.1}
 
   nginx:
     mem_limit: 64m
@@ -36,6 +37,9 @@ services:
     mem_limit: 256m
 
   loki:
+    mem_limit: 256m
+
+  tempo:
     mem_limit: 256m
 
   alloy:

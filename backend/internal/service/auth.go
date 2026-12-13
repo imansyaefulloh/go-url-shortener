@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"go.opentelemetry.io/otel"
 	"golang.org/x/crypto/argon2"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
@@ -265,11 +266,14 @@ func (s *AuthService) ForgotPassword(ctx context.Context, email string) error {
 	}
 
 	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.baseURL, url.QueryEscape(rawToken))
-	if err := s.mailer.SendPasswordReset(ctx, user.Email, resetURL, s.resetTokenTTL); err != nil {
+	smtpCtx, smtpSpan := otel.Tracer("url-shortener/service/auth").Start(ctx, "smtp.SendPasswordReset")
+	sendErr := s.mailer.SendPasswordReset(smtpCtx, user.Email, resetURL, s.resetTokenTTL)
+	smtpSpan.End()
+	if sendErr != nil {
 		if clearErr := s.resetTokens.ClearCooldown(ctx, user.ID); clearErr != nil {
 			s.logger.WarnContext(ctx, "failed to clear password reset cooldown after smtp error", slog.Any("error", clearErr))
 		}
-		s.logger.ErrorContext(ctx, "failed to deliver password reset email", slog.Any("error", err))
+		s.logger.ErrorContext(ctx, "failed to deliver password reset email", slog.Any("error", sendErr))
 		return domain.ErrEmailSendFailed
 	}
 	s.logger.InfoContext(ctx, "password reset email sent", slog.Duration("next_cooldown", cooldown))
@@ -416,7 +420,9 @@ func (s *AuthService) hashPassword(ctx context.Context, password string) (string
 		return "", fmt.Errorf("generate password salt: %w", err)
 	}
 
+	_, argonSpan := otel.Tracer("url-shortener/service/auth").Start(ctx, "auth.argon2")
 	hash := argon2.IDKey([]byte(password), salt, argon2Time, argon2MemoryKiB, argon2Threads, argon2KeyLen)
+	argonSpan.End()
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
@@ -454,7 +460,9 @@ func (s *AuthService) verifyPassword(ctx context.Context, password, encoded stri
 	}
 	defer s.releaseArgon2()
 
+	_, argonSpan := otel.Tracer("url-shortener/service/auth").Start(ctx, "auth.argon2")
 	computed := argon2.IDKey([]byte(password), salt, iter, mem, threads, uint32(len(expectedHash)))
+	argonSpan.End()
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
 }
 
