@@ -1,0 +1,5 @@
+services:
+  backend:
+    environment:
+      RL_REDIRECT_RPM: "10000000"
+      RL_ANON_SHORTEN_RPM: "10000"

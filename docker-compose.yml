@@ -154,3 +154,16 @@ services:
     networks:
       - app
 
+  nginx:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:8088:80"
+    environment:
+      NGINX_XFF_HEADER: "$$remote_addr"
+    depends_on:
+      - backend
+    networks:
+      - app
+

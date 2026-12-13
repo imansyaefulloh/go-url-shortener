@@ -1,0 +1,101 @@
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+upstream backend_pool {
+    zone backend_pool 64k;
+    server backend:8080 resolve;
+    keepalive 64;
+}
+
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+    proxy_busy_buffers_size 32k;
+
+    location = /metrics {
+        return 404;
+    }
+
+    location = /login/ {
+        return 301 /login;
+    }
+
+    location = /register/ {
+        return 301 /register;
+    }
+
+    location = /dashboard/ {
+        return 301 /dashboard;
+    }
+
+    location = / {
+        try_files /index.html =404;
+    }
+
+    location = /login {
+        try_files /index.html =404;
+    }
+
+    location = /register {
+        try_files /index.html =404;
+    }
+
+    location = /dashboard {
+        try_files /index.html =404;
+    }
+
+    location ^~ /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    location = /favicon.ico {
+        try_files $uri =404;
+    }
+
+    location = /robots.txt {
+        try_files $uri =404;
+    }
+
+    location ^~ /api/ {
+        proxy_pass http://backend_pool;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For ${NGINX_XFF_HEADER};
+    }
+
+    location = /healthz {
+        proxy_pass http://backend_pool;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For ${NGINX_XFF_HEADER};
+    }
+
+    location = /readyz {
+        proxy_pass http://backend_pool;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For ${NGINX_XFF_HEADER};
+    }
+
+    location / {
+        proxy_pass http://backend_pool;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For ${NGINX_XFF_HEADER};
+    }
+}

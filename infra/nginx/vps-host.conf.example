@@ -1,0 +1,42 @@
+# Example host Nginx configuration for Ubuntu/Debian VPS.
+#
+# TLS Setup with Certbot:
+#   1. Copy to /etc/nginx/sites-available/url-shortener.conf and symlink to sites-enabled/
+#   2. sudo nginx -t && sudo systemctl reload nginx
+#   3. sudo certbot --nginx -d short.example.com -d grafana.short.example.com
+#   4. Ensure Certbot auto-renewal timer is active: sudo systemctl status certbot.timer
+
+server {
+    listen 80;
+    server_name short.example.com;
+
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+    proxy_busy_buffers_size 32k;
+
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Overwrite X-Forwarded-For with the true TCP peer IP so clients cannot spoof rate limits.
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+}
+
+# Optional: expose Grafana behind TLS + IP allowlist or Grafana login.
+server {
+    listen 80;
+    server_name grafana.short.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+}
