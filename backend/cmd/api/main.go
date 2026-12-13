@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,9 +16,62 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/config"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/handler"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/repository"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/service"
 )
+
+const (
+	httpDrainTimeout   = 15 * time.Second
+	workerDrainTimeout = 3 * time.Second
+	clickDrainTimeout  = 7 * time.Second
+)
+
+type shutdownHooks struct {
+	shutdownHTTP func(context.Context) error
+	stopWorkers  func(context.Context) error
+	drainClicks  func(context.Context) error
+	closeRedis   func() error
+	closeDB      func()
+}
+
+func runShutdown(logger *slog.Logger, hooks shutdownHooks) {
+	if hooks.shutdownHTTP != nil {
+		httpCtx, cancel := context.WithTimeout(context.Background(), httpDrainTimeout)
+		if err := hooks.shutdownHTTP(httpCtx); err != nil {
+			logger.Error("http server shutdown error", "error", err)
+		}
+		cancel()
+	}
+
+	if hooks.stopWorkers != nil {
+		workerCtx, cancel := context.WithTimeout(context.Background(), workerDrainTimeout)
+		if err := hooks.stopWorkers(workerCtx); err != nil {
+			logger.Warn("click worker drain incomplete", "error", err)
+		}
+		cancel()
+	}
+
+	if hooks.drainClicks != nil {
+		clickCtx, cancel := context.WithTimeout(context.Background(), clickDrainTimeout)
+		if err := hooks.drainClicks(clickCtx); err != nil {
+			logger.Warn("click flusher drain incomplete", "error", err)
+		}
+		cancel()
+	}
+
+	if hooks.closeRedis != nil {
+		if err := hooks.closeRedis(); err != nil {
+			logger.Warn("failed to close redis client", "error", err)
+		}
+	}
+
+	if hooks.closeDB != nil {
+		hooks.closeDB()
+	}
+}
 
 type redisPinger struct {
 	client *redis.Client
@@ -51,7 +105,11 @@ func main() {
 		logger.Error("failed to create pgxpool", "error", err)
 		os.Exit(1)
 	}
-	defer dbPool.Close()
+	var closeDBOnce sync.Once
+	closeDB := func() {
+		closeDBOnce.Do(dbPool.Close)
+	}
+	defer closeDB()
 
 	redisClient := redis.NewClient(&redis.Options{
 		Addr:         cfg.RedisAddr,
@@ -59,11 +117,23 @@ func main() {
 		ReadTimeout:  500 * time.Millisecond,
 		WriteTimeout: 500 * time.Millisecond,
 	})
+	var closeRedisOnce sync.Once
+	var closeRedisErr error
+	closeRedis := func() error {
+		closeRedisOnce.Do(func() {
+			closeRedisErr = redisClient.Close()
+		})
+		return closeRedisErr
+	}
 	defer func() {
-		if err := redisClient.Close(); err != nil {
+		if err := closeRedis(); err != nil {
 			logger.Warn("failed to close redis client", "error", err)
 		}
 	}()
+
+	linkRepo := repository.NewLinkRepository(dbPool)
+	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, domain.NopMetrics{}, logger)
+	clickFlusher.Start()
 
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
 
@@ -107,10 +177,12 @@ func main() {
 		}
 	case <-sigCtx.Done():
 		logger.Info("shutdown signal received")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("http server shutdown error", "error", err)
-		}
+		runShutdown(logger, shutdownHooks{
+			shutdownHTTP: srv.Shutdown,
+			stopWorkers:  clickFlusher.StopWorkers,
+			drainClicks:  clickFlusher.DrainClicks,
+			closeRedis:   closeRedis,
+			closeDB:      closeDB,
+		})
 	}
 }
