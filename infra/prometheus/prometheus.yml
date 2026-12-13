@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: url-shortener-backend
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names:
+          - backend
+        type: A
+        port: 9091
