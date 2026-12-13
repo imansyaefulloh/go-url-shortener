@@ -21,3 +21,8 @@ type Link struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	DeletedAt   *time.Time `json:"-"`
 }
+
+// IsExpired reports whether the link has an expiration timestamp at or before now.
+func (l *Link) IsExpired(now time.Time) bool {
+	return l.ExpiresAt != nil && !l.ExpiresAt.After(now)
+}
