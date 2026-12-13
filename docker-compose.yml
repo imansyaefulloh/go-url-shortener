@@ -55,3 +55,35 @@ services:
         condition: service_healthy
     networks:
       - app
+
+  backend:
+    build:
+      context: ./backend
+    expose:
+      - "8080"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      BASE_URL: ${BASE_URL:-http://localhost:8088}
+      PORT: ${PORT:-8080}
+      METRICS_PORT: ${METRICS_PORT:-9091}
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable}
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:8088}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      RL_ANON_SHORTEN_RPM: ${RL_ANON_SHORTEN_RPM:-10}
+      RL_AUTH_SHORTEN_RPM: ${RL_AUTH_SHORTEN_RPM:-60}
+      RL_REDIRECT_RPM: ${RL_REDIRECT_RPM:-120}
+      RL_AUTH_RPM: ${RL_AUTH_RPM:-10}
+      RL_AUTH_REFRESH_RPM: ${RL_AUTH_REFRESH_RPM:-60}
+      RL_AUTH_MANAGE_RPM: ${RL_AUTH_MANAGE_RPM:-120}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    stop_grace_period: 30s
+    networks:
+      - app
+

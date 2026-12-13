@@ -1,0 +1,23 @@
+package domain
+
+import "time"
+
+// User represents a registered account.
+type User struct {
+	ID           string
+	Email        string
+	PasswordHash string
+	CreatedAt    time.Time
+}
+
+// Link represents a shortened URL record.
+type Link struct {
+	ID          string     `json:"id"`
+	UserID      *string    `json:"user_id,omitempty"`
+	Code        string     `json:"code"`
+	OriginalURL string     `json:"original_url"`
+	ClickCount  int64      `json:"click_count"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	DeletedAt   *time.Time `json:"-"`
+}

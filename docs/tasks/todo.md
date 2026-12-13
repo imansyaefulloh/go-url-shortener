@@ -26,13 +26,13 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 2: Scaffold Go `backend/` module, `domain`, `.golangci.yml`, config, pools, `slog`, timeouts & `/healthz`/`/readyz`
 **Description:** Initialize `backend/go.mod` (`go 1.25`), `backend/internal/domain/` (shared `Link`/`User` models, sentinel errors `ErrAliasTaken`/`ErrLinkNotFound`/`ErrLinkExpired`/`ErrEmailTaken`/`ErrServiceBusy`/`ErrSessionStoreUnavailable`, `RequestMeta` context carrier, and `Metrics` interface + `NopMetrics` to prevent import cycles), `.golangci.yml` (`version: "2"`), typed environment config (`APP_ENV`, `BASE_URL`, `COOKIE_SECURE`, `RL_*_RPM` incl. `RL_AUTH_MANAGE_RPM`, `TRUSTED_PROXY_CIDRS`, refusing startup when `APP_ENV=production` and `JWT_SECRET` is empty/dev-default/`<32` bytes), tuned `pgxpool` (`MaxConns`, `MinConns`, `MaxConnLifetime`), Redis client (`go-redis/v9`), JSON `log/slog` logger, `http.Server` with explicit timeouts, `/healthz` + `/readyz` handlers + unit tests, `backend/Dockerfile` (`golang:1.25-bookworm` builder with `CGO_ENABLED=0` → `alpine:3.22` final stage with `wget` and exec-form `ENTRYPOINT ["/app/api"]`), and add the `backend` service (`expose: ["8080"]`, local dev defaults `${DATABASE_URL:-postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable}` and `${JWT_SECRET:-dev-insecure-jwt-secret-change-in-prod}`, `depends_on: { migrate: { condition: service_completed_successfully }, redis: { condition: service_healthy } }`, `stop_grace_period: 30s`) to `docker-compose.yml`.
 **Acceptance criteria:**
-- [ ] `cmd/api/main.go` wires dependencies explicitly (no globals) and enforces `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout`; `config.go` rejects weak/dev-default `JWT_SECRET` in `APP_ENV=production`; `backend/Dockerfile` uses `alpine:3.22` and exec-form `ENTRYPOINT ["/app/api"]`.
-- [ ] `GET /healthz` returns `200 OK`; `GET /readyz` pings Postgres and Redis with short timeouts and returns `200` or `503` (tested in `health_test.go`).
-- [ ] `docker-compose.yml` defines `backend` with `expose: ["8080"]`, `${DATABASE_URL:-...}` & `${JWT_SECRET:-...}` dev defaults, `depends_on` both `migrate` and `redis`, and `stop_grace_period: 30s`.
+- [x] `cmd/api/main.go` wires dependencies explicitly (no globals) and enforces `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout`; `config.go` rejects weak/dev-default `JWT_SECRET` in `APP_ENV=production`; `backend/Dockerfile` uses `alpine:3.22` and exec-form `ENTRYPOINT ["/app/api"]`.
+- [x] `GET /healthz` returns `200 OK`; `GET /readyz` pings Postgres and Redis with short timeouts and returns `200` or `503` (tested in `health_test.go`).
+- [x] `docker-compose.yml` defines `backend` with `expose: ["8080"]`, `${DATABASE_URL:-...}` & `${JWT_SECRET:-...}` dev defaults, `depends_on` both `migrate` and `redis`, and `stop_grace_period: 30s`.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Build & lint succeed: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go build -o /dev/null ./cmd/api; docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...`
-- [ ] Compose & image build succeed: `docker compose config --quiet; docker compose build backend`
-- [ ] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v ./internal/handler/...`
+- [x] Build & lint succeed: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go build -o /dev/null ./cmd/api; docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...`
+- [x] Compose & image build succeed: `docker compose config --quiet; docker compose build backend`
+- [x] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v ./internal/handler/...`
 **Dependencies:** Task 1
 **Files likely touched:**
 - `backend/go.mod`
