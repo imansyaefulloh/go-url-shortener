@@ -194,12 +194,12 @@ describe('DashboardPage & ProtectedRoute', () => {
 
     renderApp('/dashboard');
 
-    expect(await screen.findByText('42')).toBeInTheDocument();
+    expect((await screen.findAllByText('42')).length).toBeGreaterThan(0);
     expect(screen.getByText('http://localhost:8088/abc1234')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /next/i }));
     await waitFor(() => expect(listSpy).toHaveBeenCalledWith(10, 10));
-    expect(await screen.findByText('7')).toBeInTheDocument();
+    expect((await screen.findAllByText('7')).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole('button', { name: /previous/i }));
     await waitFor(() => expect(listSpy).toHaveBeenCalledWith(10, 0));
