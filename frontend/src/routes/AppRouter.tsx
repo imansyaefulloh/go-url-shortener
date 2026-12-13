@@ -1,5 +1,7 @@
 import { BrowserRouter, Link, Outlet, Route, Routes } from 'react-router';
+import { ProtectedRoute } from '../components/ProtectedRoute';
 import { useAuth } from '../lib/auth';
+import { DashboardPage } from '../pages/DashboardPage';
 import { HomePage } from '../pages/HomePage';
 import { LoginPage } from '../pages/LoginPage';
 import { RegisterPage } from '../pages/RegisterPage';
@@ -42,14 +44,6 @@ function Layout() {
   );
 }
 
-function DashboardPlaceholder() {
-  return (
-    <section>
-      <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-    </section>
-  );
-}
-
 export function AppRoutes() {
   return (
     <Routes>
@@ -57,7 +51,9 @@ export function AppRoutes() {
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
-        <Route path="/dashboard" element={<DashboardPlaceholder />} />
+        <Route element={<ProtectedRoute />}>
+          <Route path="/dashboard" element={<DashboardPage />} />
+        </Route>
       </Route>
     </Routes>
   );

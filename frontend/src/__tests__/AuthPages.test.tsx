@@ -28,13 +28,19 @@ describe('AuthPages', () => {
 
   it('logs in and redirects to /dashboard on success', async () => {
     const user = userEvent.setup();
-    const loginSpy = vi.spyOn(apiClient, 'login').mockResolvedValueOnce({
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'jwt-123',
+          user: { id: 'user-1', email: 'alice@example.com' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.spyOn(apiClient, 'listLinks').mockResolvedValueOnce({
       ok: true,
       status: 200,
-      data: {
-        access_token: 'jwt-123',
-        user: { id: 'user-1', email: 'alice@example.com' },
-      },
+      data: { items: [], total: 0, limit: 10, offset: 0 },
     });
 
     renderAtRoute('/login');
@@ -43,7 +49,13 @@ describe('AuthPages', () => {
     await user.type(screen.getByLabelText(/password/i), 'supersecret123');
     await user.click(screen.getByRole('button', { name: /log in/i }));
 
-    expect(loginSpy).toHaveBeenCalledWith('alice@example.com', 'supersecret123');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/auth/login',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ email: 'alice@example.com', password: 'supersecret123' }),
+      }),
+    );
     expect(await screen.findByRole('heading', { name: /dashboard/i })).toBeInTheDocument();
   });
 
@@ -85,13 +97,19 @@ describe('AuthPages', () => {
 
   it('registers and redirects to /dashboard on success', async () => {
     const user = userEvent.setup();
-    const registerSpy = vi.spyOn(apiClient, 'register').mockResolvedValueOnce({
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'jwt-456',
+          user: { id: 'user-2', email: 'bob@example.com' },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.spyOn(apiClient, 'listLinks').mockResolvedValueOnce({
       ok: true,
-      status: 201,
-      data: {
-        access_token: 'jwt-456',
-        user: { id: 'user-2', email: 'bob@example.com' },
-      },
+      status: 200,
+      data: { items: [], total: 0, limit: 10, offset: 0 },
     });
 
     renderAtRoute('/register');
@@ -100,7 +118,13 @@ describe('AuthPages', () => {
     await user.type(screen.getByLabelText(/password/i), 'supersecret123');
     await user.click(screen.getByRole('button', { name: /create account/i }));
 
-    expect(registerSpy).toHaveBeenCalledWith('bob@example.com', 'supersecret123');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/auth/register',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ email: 'bob@example.com', password: 'supersecret123' }),
+      }),
+    );
     expect(await screen.findByRole('heading', { name: /dashboard/i })).toBeInTheDocument();
   });
 

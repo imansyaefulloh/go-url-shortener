@@ -251,10 +251,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 14: Build authenticated Dashboard page (with `isInitializing` gate & Logout UI) + tests
 **Description:** Implement `ProtectedRoute` (waiting on `isInitializing` from `AuthProvider`'s mount refresh before redirecting unauthenticated users to `/login`), the `/dashboard` page for creating links with optional custom alias and expiration (holding `idempotencyKey` via `generateUUID()`, disabling submit with `isSubmitting` while in flight, `try/catch`, and rotating on `201` or input edit), viewing paginated links and click counts, deleting links, and logging out (`POST /api/v1/auth/logout` + clearing `has_session` & broadcasting `LOGOUT`), plus Vitest/RTL tests covering `isInitializing`, CRUD, and logout.
 **Acceptance criteria:**
-- [ ] Reloading `/dashboard` waits for `isInitializing` silent refresh before redirecting to `/login` (preserving 7-day sessions).
-- [ ] Authenticated users can create custom-alias/expiring links, paginate their link table, see click counts, delete links, and click **Log out** to clear session and return to `/login`.
+- [x] Reloading `/dashboard` waits for `isInitializing` silent refresh before redirecting to `/login` (preserving 7-day sessions).
+- [x] Authenticated users can create custom-alias/expiring links, paginate their link table, see click counts, delete links, and click **Log out** to clear session and return to `/login`.
 **Verification (PowerShell 5.1):**
-- [ ] Tests pass: `Set-Location frontend; npm test -- --run; npm run build; Set-Location ..`
+- [x] Tests pass: `Set-Location frontend; npm test -- --run; npm run build; Set-Location ..`
 **Dependencies:** Task 13
 **Files likely touched:**
 - `frontend/src/pages/DashboardPage.tsx`
@@ -264,8 +264,8 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 **Estimated scope:** Medium (4 files)
 
 ## Checkpoint: After Tasks 12–14 (Full-Stack App)
-- [ ] `Set-Location frontend; npm run build; npm run lint; npm test -- --run; Set-Location ..` passes
-- [ ] Full browser flows (anonymous shorten, register/login, custom alias, click count, delete, logout) work end-to-end via `docker compose build backend; docker compose run --rm -p 127.0.0.1:8080:8080 -e BASE_URL="http://localhost:8080" backend` (`127.0.0.1:8080`) + `Set-Location frontend; npm run dev` (`http://localhost:5173` via Vite proxy)
+- [x] `Set-Location frontend; npm run build; npm run lint; npm test -- --run; Set-Location ..` passes
+- [x] Full browser flows (anonymous shorten, register/login, custom alias, click count, delete, logout) work end-to-end via `docker compose build backend; docker compose run --rm -p 127.0.0.1:8080:8080 -e BASE_URL="http://localhost:8080" backend` (`127.0.0.1:8080`) + `Set-Location frontend; npm run dev` (`http://localhost:5173` via Vite proxy)
 
 ---
 
