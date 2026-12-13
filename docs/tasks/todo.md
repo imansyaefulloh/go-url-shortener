@@ -52,12 +52,12 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 3: Implement core HTTP middleware (`RequestID`, 2-hop `RealIP`, `RequestMeta`, `BodySizeLimit`, CORS) & `DecodeJSON`
 **Description:** Implement `X-Request-ID` propagation, `TRUSTED_PROXY_CIDRS`-validated `RealIP` extraction using `X-Forwarded-For` only (ignoring `X-Real-IP`; walking right-to-left for the first untrusted IP, falling back to the leftmost entry when all hops are trusted), outer structured `slog` request logger reading `domain.RequestMeta` (`UserID`, `CacheStatus`) injected into `context.Context`, security headers, `.env`-driven CORS allowlist (echoing the single matched request `Origin` with `Vary: Origin`, `Access-Control-Allow-Credentials: true`, `Access-Control-Allow-Headers: Authorization, Content-Type, Idempotency-Key, X-Request-ID`, `Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS`, `204` preflight), middleware-level `BodySizeLimit(64 KB)` wrapping `r.Body = http.MaxBytesReader(w, r.Body, 64<<10)`, and centralized `DecodeJSON` + error envelope returning `413` on `*http.MaxBytesError`.
 **Acceptance criteria:**
-- [ ] Every response includes `X-Request-ID`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and valid single-origin CORS preflight/credential headers.
-- [ ] `middleware_test.go` tests untrusted spoofed `X-Forwarded-For` (ignored), 2-hop trusted chain (`"spoofed, 203.0.113.5, 172.18.0.1"` → `"203.0.113.5"`), and all-trusted local chain (`"127.0.0.1, 172.18.0.1"` → `"127.0.0.1"`).
-- [ ] `BodySizeLimit` caps `r.Body` at `64 KB` in middleware (before `Idempotency` or handlers read it), returning `413` on `*http.MaxBytesError`.
+- [x] Every response includes `X-Request-ID`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and valid single-origin CORS preflight/credential headers.
+- [x] `middleware_test.go` tests untrusted spoofed `X-Forwarded-For` (ignored), 2-hop trusted chain (`"spoofed, 203.0.113.5, 172.18.0.1"` → `"203.0.113.5"`), and all-trusted local chain (`"127.0.0.1, 172.18.0.1"` → `"127.0.0.1"`).
+- [x] `BodySizeLimit` caps `r.Body` at `64 KB` in middleware (before `Idempotency` or handlers read it), returning `413` on `*http.MaxBytesError`.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v ./internal/middleware/... ./internal/handler/...`
-- [ ] Build succeeds: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go build -o /dev/null ./cmd/api`
+- [x] Tests pass: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v ./internal/middleware/... ./internal/handler/...`
+- [x] Build succeeds: `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go build -o /dev/null ./cmd/api`
 **Dependencies:** Task 2
 **Files likely touched:**
 - `backend/internal/middleware/request_id.go`
@@ -68,9 +68,9 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 **Estimated scope:** Medium (5 files)
 
 ## Checkpoint: After Tasks 1–3 (Foundation)
-- [ ] `docker compose up -d postgres redis migrate` healthy and migrations apply cleanly
-- [ ] `docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...` and `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race ./...` pass
-- [ ] Running `docker compose up -d backend; docker compose exec backend wget -S -O- http://localhost:8080/healthz` and `/readyz` print `200 OK` status with `X-Request-ID` and security headers
+- [x] `docker compose up -d postgres redis migrate` healthy and migrations apply cleanly
+- [x] `docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...` and `docker run --rm -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race ./...` pass
+- [x] Running `docker compose up -d backend; docker compose exec backend wget -S -O- http://localhost:8080/healthz` and `/readyz` print `200 OK` status with `X-Request-ID` and security headers
 
 ---
 

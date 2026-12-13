@@ -16,6 +16,7 @@ import (
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/config"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/handler"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
 )
 
 type redisPinger struct {
@@ -67,6 +68,13 @@ func main() {
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
 
 	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.RealIP(cfg.TrustedProxyCIDRs))
+	r.Use(middleware.RequestLogger(logger))
+	r.Use(middleware.SecurityHeaders)
+	r.Use(middleware.CORS(cfg.CORSAllowedOrigins))
+	r.Use(middleware.BodySizeLimit(middleware.MaxBodyBytes))
+
 	r.Get("/healthz", healthHandler.Healthz)
 	r.Get("/readyz", healthHandler.Readyz)
 
