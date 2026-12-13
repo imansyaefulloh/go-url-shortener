@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -67,6 +68,14 @@ func NewPublicRouter(deps PublicRouterDeps) chi.Router {
 	})
 
 	r.With(deps.LimitRedirect).Get("/{code}", deps.LinkHandler.Redirect)
+
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") && acceptsHTML(r) {
+			WriteErrorPage(w, r, http.StatusNotFound, "Page not found", "The page you're looking for doesn't exist.")
+			return
+		}
+		WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found.")
+	})
 
 	return r
 }

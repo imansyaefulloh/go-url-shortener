@@ -370,4 +370,48 @@ func TestLinkHandler(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("GET /{code} with Accept text/html renders styled HTML 404 and 410 pages", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			err       error
+			wantCode  int
+			wantTitle string
+		}{
+			{name: "not found", err: domain.ErrLinkNotFound, wantCode: http.StatusNotFound, wantTitle: "Page not found"},
+			{name: "expired", err: domain.ErrLinkExpired, wantCode: http.StatusGone, wantTitle: "Link expired"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &stubLinkService{
+					resolveFn: func(context.Context, string) (string, string, error) {
+						return "", "negative", tc.err
+					},
+				}
+				router := newLinkTestRouter(svc, "http://localhost:8080")
+
+				req := httptest.NewRequest(http.MethodGet, "/NoSuch1", nil)
+				req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				if rec.Code != tc.wantCode {
+					t.Fatalf("expected %d, got %d", tc.wantCode, rec.Code)
+				}
+				if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+					t.Fatalf("expected text/html Content-Type, got %q", ct)
+				}
+				if xc := rec.Header().Get("X-Cache"); xc != "NEGATIVE" {
+					t.Fatalf("expected X-Cache NEGATIVE, got %q", xc)
+				}
+				body := rec.Body.String()
+				if !strings.Contains(body, tc.wantTitle) {
+					t.Fatalf("expected HTML body to contain %q, got:\n%s", tc.wantTitle, body)
+				}
+				if strings.Contains(body, `"LINK_NOT_FOUND"`) || strings.Contains(body, `"LINK_EXPIRED"`) {
+					t.Fatalf("expected HTML page, not JSON error body:\n%s", body)
+				}
+			})
+		}
+	})
 }

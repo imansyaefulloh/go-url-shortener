@@ -119,6 +119,10 @@ func (h *LinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *LinkHandler) Redirect(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
 	if code == "" {
+		if acceptsHTML(r) {
+			WriteErrorPage(w, r, http.StatusNotFound, "Page not found", "The short link you're looking for doesn't exist or may have been removed.")
+			return
+		}
 		WriteError(w, r, http.StatusNotFound, "LINK_NOT_FOUND", "Short link not found.")
 		return
 	}
@@ -129,10 +133,18 @@ func (h *LinkHandler) Redirect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, domain.ErrLinkNotFound) {
+			if acceptsHTML(r) {
+				WriteErrorPage(w, r, http.StatusNotFound, "Page not found", "The short link you're looking for doesn't exist or may have been removed.")
+				return
+			}
 			WriteError(w, r, http.StatusNotFound, "LINK_NOT_FOUND", "Short link not found.")
 			return
 		}
 		if errors.Is(err, domain.ErrLinkExpired) {
+			if acceptsHTML(r) {
+				WriteErrorPage(w, r, http.StatusGone, "Link expired", "This short link has expired and is no longer active.")
+				return
+			}
 			WriteError(w, r, http.StatusGone, "LINK_EXPIRED", "Short link has expired.")
 			return
 		}
