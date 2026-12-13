@@ -153,6 +153,7 @@ func main() {
 		AuthRefreshRPM: cfg.RLAuthRefreshRPM,
 		AuthManageRPM:  cfg.RLAuthManageRPM,
 	}, domain.NopMetrics{}, logger)
+	idempotency := middleware.NewIdempotency(redisClient, domain.NopMetrics{}, logger)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -174,6 +175,7 @@ func main() {
 		middleware.AuthParse(authSvc),
 		rateLimiter.LimitShorten(),
 		middleware.AuthRejectInvalid,
+		idempotency.Middleware,
 	).Post("/api/v1/links", linkHandler.Create)
 
 	r.Group(func(pr chi.Router) {

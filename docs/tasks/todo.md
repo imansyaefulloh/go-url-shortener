@@ -196,10 +196,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 11: Implement Redis-backed Idempotency for `POST /api/v1/links`
 **Description:** Implement `Idempotency-Key` middleware/store (validating `Idempotency-Key` length `1..128` chars matching `^[A-Za-z0-9._-]+$`, returning `400 Bad Request` if invalid) using Redis `SET NX` in-flight locking (`idem:{scope}:{key}` storing `IN_PROGRESS:{req_hash}`, `30s` lock TTL, where `scope` is `user:{user_id}` for authenticated callers and `ip:{real_ip}` for anonymous callers; integration test `t.Fatal` if `REDIS_ADDR` unset), ordered after `BodySizeLimit (64 KB) → AuthParse → RateLimiter → AuthRejectInvalid`, catching `*http.MaxBytesError` inside `idempotency.go` to return `413 Payload Too Large`, deleting the `IN_PROGRESS` lock via `defer` on non-`201` responses or panics, validating SHA-256 request payload (`422` on mismatch — both on `201` replay and concurrent `IN_PROGRESS:{req_hash}`), returning `409` on concurrent in-flight same-payload duplicates, and caching `201` responses for `24h`.
 **Acceptance criteria:**
-- [ ] Same `Idempotency-Key` + same payload replays the original `201` response without creating a second link.
-- [ ] Invalid `Idempotency-Key` headers (`>128` chars or non-`[A-Za-z0-9._-]`) return `400`; oversized bodies (`> 64 KB`) return `413`; same key + different payload (both completed and concurrent in-flight) returns `422`; concurrent in-flight same-payload duplicate returns `409`; failed (`4xx`/`5xx`/panic) requests delete the lock so retries succeed immediately.
+- [x] Same `Idempotency-Key` + same payload replays the original `201` response without creating a second link.
+- [x] Invalid `Idempotency-Key` headers (`>128` chars or non-`[A-Za-z0-9._-]`) return `400`; oversized bodies (`> 64 KB`) return `413`; same key + different payload (both completed and concurrent in-flight) returns `422`; concurrent in-flight same-payload duplicate returns `409`; failed (`4xx`/`5xx`/panic) requests delete the lock so retries succeed immediately.
 **Verification (PowerShell 5.1 / Docker):**
-- [ ] Tests pass: `docker run --rm --network url-shortener-net -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/middleware/... ./internal/handler/...`
+- [x] Tests pass: `docker run --rm --network url-shortener-net -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm go test -race -v -tags=integration ./internal/middleware/... ./internal/handler/...`
 **Dependencies:** Task 10
 **Files likely touched:**
 - `backend/internal/middleware/idempotency.go`
@@ -208,8 +208,8 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 **Estimated scope:** Medium (3 files)
 
 ## Checkpoint: After Tasks 8–11 (Production Backend Complete)
-- [ ] Linter & tests pass with enforced `≥80%` weighted statement coverage gate on `internal/service` and `internal/middleware`: `docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...; docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm sh -c 'set -e; go test -race -tags=integration ./...; for pkg in ./internal/service ./internal/middleware; do go test -tags=integration -coverprofile=/tmp/cover.out $pkg; cov=$(go tool cover -func=/tmp/cover.out | awk "/^total:/ {gsub(/%/,\"\",\$3); print \$3}"); awk -v c="$cov" "BEGIN {if (c+0 < 80) {printf \"FAIL %s coverage %.1f%% < 80%%\n\", \"$pkg\", c; exit 1}}"; done'`
-- [ ] Auth cookie flow, optional-auth `401`, custom aliases, delete tombstone, `429` rate limits, and `Idempotency-Key` replays all verified
+- [x] Linter & tests pass with enforced `≥80%` weighted statement coverage gate on `internal/service` and `internal/middleware`: `docker run --rm -v "${PWD}\backend:/app" -w /app golangci/golangci-lint:v2.5.0 golangci-lint run ./...; docker run --rm --network url-shortener-net -e DATABASE_URL="postgres://postgres:postgres@postgres:5432/urlshortener?sslmode=disable" -e REDIS_ADDR="redis:6379" -v "${PWD}\backend:/app" -w /app golang:1.25-bookworm sh -c 'set -e; go test -race -tags=integration ./...; for pkg in ./internal/service ./internal/middleware; do go test -tags=integration -coverprofile=/tmp/cover.out $pkg; cov=$(go tool cover -func=/tmp/cover.out | awk "/^total:/ {gsub(/%/,\"\",\$3); print \$3}"); awk -v c="$cov" "BEGIN {if (c+0 < 80) {printf \"FAIL %s coverage %.1f%% < 80%%\n\", \"$pkg\", c; exit 1}}"; done'`
+- [x] Auth cookie flow, optional-auth `401`, custom aliases, delete tombstone, `429` rate limits, and `Idempotency-Key` replays all verified
 
 ---
 

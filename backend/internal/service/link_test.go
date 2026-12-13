@@ -384,3 +384,93 @@ func TestLinkService_ResolveAndCreate(t *testing.T) {
 		}
 	})
 }
+
+
+func TestLinkService_CRUDAndNegativeResolve(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	ctx := context.Background()
+
+	t.Run("authenticated Create supports custom alias and future expires_at and rejects invalid inputs", func(t *testing.T) {
+		repo := newFakeRepo()
+		cache := newFakeCache()
+		svc := service.NewLinkService(repo, cache, nil, nil, logger, "https://short.test", "development")
+
+		uid := "user-123"
+		future := time.Now().UTC().Add(24 * time.Hour)
+		link, err := svc.Create(ctx, service.CreateLinkInput{
+			UserID:      &uid,
+			OriginalURL: "https://example.com/custom",
+			CustomAlias: "my-alias",
+			ExpiresAt:   &future,
+		})
+		if err != nil || link.Code != "my-alias" {
+			t.Fatalf("expected custom alias creation, got link=%+v err=%v", link, err)
+		}
+
+		// Invalid alias triggers ValidationError.Error().
+		_, err = svc.Create(ctx, service.CreateLinkInput{
+			UserID:      &uid,
+			OriginalURL: "https://example.com/custom",
+			CustomAlias: "login",
+		})
+		if err == nil || err.Error() == "" {
+			t.Fatalf("expected non-empty error for reserved alias, got %v", err)
+		}
+
+		// Past expires_at rejected.
+		past := time.Now().UTC().Add(-time.Minute)
+		if _, err := svc.Create(ctx, service.CreateLinkInput{
+			UserID:      &uid,
+			OriginalURL: "https://example.com/past",
+			ExpiresAt:   &past,
+		}); err == nil {
+			t.Fatal("expected error for past expires_at")
+		}
+	})
+
+	t.Run("Resolve handles cached NotFound, DB NotFound, and DB Expired", func(t *testing.T) {
+		repo := newFakeRepo()
+		cache := newFakeCache()
+		cache.entries["nf-cached"] = &repository.CachedLink{NotFound: true}
+		past := time.Now().UTC().Add(-time.Minute)
+		repo.byCode["db-exp"] = &domain.Link{ID: "id-exp", Code: "db-exp", OriginalURL: "https://example.com/e", ExpiresAt: &past}
+
+		svc := service.NewLinkService(repo, cache, nil, nil, logger, "https://short.test", "development")
+
+		if _, status, err := svc.Resolve(ctx, "nf-cached"); !errors.Is(err, domain.ErrLinkNotFound) || status != "negative" {
+			t.Fatalf("expected ErrLinkNotFound negative, got status=%q err=%v", status, err)
+		}
+		if _, status, err := svc.Resolve(ctx, "db-missing"); !errors.Is(err, domain.ErrLinkNotFound) || status != "miss" {
+			t.Fatalf("expected ErrLinkNotFound miss, got status=%q err=%v", status, err)
+		}
+		if _, status, err := svc.Resolve(ctx, "db-exp"); !errors.Is(err, domain.ErrLinkExpired) || status != "miss" {
+			t.Fatalf("expected ErrLinkExpired miss, got status=%q err=%v", status, err)
+		}
+	})
+
+	t.Run("ListByUser, GetByID, and Delete delegate and write NOT_FOUND tombstone", func(t *testing.T) {
+		repo := newFakeRepo()
+		cache := newFakeCache()
+		uid := "user-123"
+		repo.byCode["c1"] = &domain.Link{ID: "id-1", UserID: &uid, Code: "c1", OriginalURL: "https://example.com/1"}
+		svc := service.NewLinkService(repo, cache, nil, nil, logger, "https://short.test", "development")
+
+		items, total, err := svc.ListByUser(ctx, uid, 20, 0)
+		if err != nil || total != 1 || len(items) != 1 {
+			t.Fatalf("unexpected ListByUser: items=%v total=%d err=%v", items, total, err)
+		}
+		got, err := svc.GetByID(ctx, "id-1", uid)
+		if err != nil || got.Code != "c1" {
+			t.Fatalf("unexpected GetByID: got=%+v err=%v", got, err)
+		}
+		if err := svc.Delete(ctx, "id-1", uid); err != nil {
+			t.Fatalf("Delete failed: %v", err)
+		}
+		if entry := cache.entries["c1"]; entry == nil || !entry.NotFound {
+			t.Fatalf("expected NOT_FOUND tombstone after Delete, got %+v", entry)
+		}
+		if err := svc.Delete(ctx, "missing-id", uid); !errors.Is(err, domain.ErrLinkNotFound) {
+			t.Fatalf("expected ErrLinkNotFound on missing Delete, got %v", err)
+		}
+	})
+}
