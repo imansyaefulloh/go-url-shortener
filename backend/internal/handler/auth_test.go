@@ -22,10 +22,12 @@ import (
 )
 
 type stubAuthService struct {
-	registerFn func(ctx context.Context, email, password string) (*service.AuthResult, error)
-	loginFn    func(ctx context.Context, email, password string) (*service.AuthResult, error)
-	refreshFn  func(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
-	logoutFn   func(ctx context.Context, rawRefreshToken string) error
+	registerFn       func(ctx context.Context, email, password string) (*service.AuthResult, error)
+	loginFn          func(ctx context.Context, email, password string) (*service.AuthResult, error)
+	refreshFn        func(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
+	logoutFn         func(ctx context.Context, rawRefreshToken string) error
+	forgotPasswordFn func(ctx context.Context, email string) error
+	resetPasswordFn  func(ctx context.Context, rawToken, newPassword string) error
 }
 
 func (s *stubAuthService) Register(ctx context.Context, email, password string) (*service.AuthResult, error) {
@@ -54,6 +56,20 @@ func (s *stubAuthService) Logout(ctx context.Context, rawRefreshToken string) er
 		return s.logoutFn(ctx, rawRefreshToken)
 	}
 	return nil
+}
+
+func (s *stubAuthService) ForgotPassword(ctx context.Context, email string) error {
+	if s.forgotPasswordFn != nil {
+		return s.forgotPasswordFn(ctx, email)
+	}
+	return errors.New("unexpected ForgotPassword call")
+}
+
+func (s *stubAuthService) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
+	if s.resetPasswordFn != nil {
+		return s.resetPasswordFn(ctx, rawToken, newPassword)
+	}
+	return errors.New("unexpected ResetPassword call")
 }
 
 type stubTokenVerifier struct{}
@@ -86,6 +102,8 @@ func TestAuthHandler(t *testing.T) {
 		r.Post("/api/v1/auth/login", h.Login)
 		r.Post("/api/v1/auth/refresh", h.Refresh)
 		r.Post("/api/v1/auth/logout", h.Logout)
+		r.Post("/api/v1/auth/forgot-password", h.ForgotPassword)
+		r.Post("/api/v1/auth/reset-password", h.ResetPassword)
 		return r
 	}
 
@@ -420,6 +438,72 @@ func TestLinkCRUD(t *testing.T) {
 			t.Fatalf("expected EXPIRED sentinel to be replaced with NOT_FOUND, got %+v", entry)
 		}
 	})
+}
+
+func TestAuthHandler_PasswordReset(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	svc := &stubAuthService{
+		forgotPasswordFn: func(_ context.Context, email string) error {
+			if email == "bad" {
+				return &service.ValidationError{Code: "INVALID_EMAIL", Message: "Please enter a valid email address."}
+			}
+			if email == "smtp-down@example.com" {
+				return domain.ErrEmailSendFailed
+			}
+			return nil
+		},
+		resetPasswordFn: func(_ context.Context, rawToken, _ string) error {
+			if rawToken == "expired" {
+				return domain.ErrInvalidToken
+			}
+			if rawToken == "busy" {
+				return domain.ErrServiceBusy
+			}
+			return nil
+		},
+	}
+
+	h := handler.NewAuthHandler(svc, false, logger)
+	router := chi.NewRouter()
+	router.Use(middleware.RequestID)
+	router.Use(middleware.BodySizeLimit(middleware.MaxBodyBytes))
+	router.Post("/api/v1/auth/forgot-password", h.ForgotPassword)
+	router.Post("/api/v1/auth/reset-password", h.ResetPassword)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{"email":"alice@example.com"}`))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for forgot-password, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password", strings.NewReader(`{"email":"smtp-down@example.com"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for EMAIL_DELIVERY_FAILED, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/reset-password", strings.NewReader(`{"token":"expired","new_password":"new-password-123"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for INVALID_RESET_TOKEN, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/reset-password", strings.NewReader(`{"token":"busy","new_password":"new-password-123"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("expected 503 + Retry-After: 1, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/reset-password", strings.NewReader(`{"token":"good","new_password":"new-password-123"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for reset-password, got %d (%s)", rec.Code, rec.Body.String())
+	}
 }
 
 type memoryLinkCache struct {

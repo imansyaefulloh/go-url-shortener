@@ -12,4 +12,5 @@ var (
 	ErrInvalidToken            = errors.New("invalid or expired token")
 	ErrServiceBusy             = errors.New("service busy")
 	ErrSessionStoreUnavailable = errors.New("session store unavailable")
+	ErrEmailSendFailed         = errors.New("failed to send email")
 )

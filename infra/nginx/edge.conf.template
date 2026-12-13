@@ -29,6 +29,14 @@ server {
         return 301 /register;
     }
 
+    location = /forgot-password/ {
+        return 301 /forgot-password;
+    }
+
+    location = /reset-password/ {
+        return 301 /reset-password;
+    }
+
     location = /dashboard/ {
         return 301 /dashboard;
     }
@@ -42,6 +50,14 @@ server {
     }
 
     location = /register {
+        try_files /index.html =404;
+    }
+
+    location = /forgot-password {
+        try_files /index.html =404;
+    }
+
+    location = /reset-password {
         try_files /index.html =404;
     }
 

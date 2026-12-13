@@ -84,6 +84,7 @@ Wait for `migrate` to exit `0` and `backend` + `nginx` to start, then access:
 | **App & Shortener Edge** | `http://localhost:8088` | React SPA + `/api/*` + `/{code}` |
 | **Grafana** | `http://localhost:3000` | Default login: `admin` / `localdev` |
 | **Prometheus** | `http://localhost:9090` | Targets & remote-write receiver |
+| **Mailpit** | `http://localhost:8025` | Local SMTP inbox (`mailpit:1025`) for password reset emails |
 | **PostgreSQL 16** | `127.0.0.1:5432` | User/Pass/DB: `postgres`/`postgres`/`urlshortener` |
 | **Redis 7** | `127.0.0.1:6379` | AOF persistence enabled (`everysec`) |
 
@@ -191,6 +192,10 @@ Copy `.env.example` to `.env` for custom local or production settings (`.env` is
 | `GF_SECURITY_ADMIN_USER` | `admin` | **Required** (`:?`) |
 | `GF_SECURITY_ADMIN_PASSWORD` | `localdev` | **Required** (`:?`) |
 | `GF_AUTH_ANONYMOUS_ENABLED` | `false` | Keep `false` (login required) or `true` for public read-only Viewer |
+| `SMTP_HOST` / `SMTP_PORT` | `mailpit` / `1025` | Set to your production SMTP relay host & port (`587`/`465`) |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | `""` | Set SMTP relay credentials if required |
+| `SMTP_FROM` | `no-reply@urlshortener.local` | Set to your verified sender address |
+| `PASSWORD_RESET_TTL_MINUTES` | `15` | One-time password reset token TTL in minutes |
 
 ---
 
@@ -401,6 +406,7 @@ docker compose exec redis redis-cli INFO memory
 | --- | --- | --- |
 | `link:{code}` | Cached link JSON, `NOT_FOUND`, or `EXPIRED` sentinel | Up to `24h` (or remaining link TTL) / `60s` tombstone |
 | `session:{sha256}` | Hashed refresh token -> `user_id` | `7d` (rotated atomically on `/refresh`) |
+| `pwdreset:{sha256}` | Hashed password reset token -> `user_id` | `15m` (single-use, consumed atomically via `GETDEL`) |
 | `rl:{tier}:{identifier}` | Fixed-window rate-limit counter | `60s` |
 | `idem:{scope}:{key}` | Idempotency lock (`IN_PROGRESS:{hash}`) or cached `201` response | `30s` in-flight / `24h` completed |
 | `clicks:{link_id}` | Buffered write-behind click delta | Deleted atomically on 15s flush (`GETDEL`) |
@@ -438,6 +444,8 @@ docker compose exec redis redis-cli MONITOR
 | `POST` | `/api/v1/auth/login` | Public | `auth` (IP) | Log in, returns access JWT + sets `HttpOnly` refresh cookie |
 | `POST` | `/api/v1/auth/refresh` | Cookie | `auth_refresh` (IP) | Rotate refresh cookie, returns new access JWT |
 | `POST` | `/api/v1/auth/logout` | Cookie | `auth_refresh` (IP) | Revoke Redis session & clear refresh cookie (`204`) |
+| `POST` | `/api/v1/auth/forgot-password` | Public | `auth` (IP) | Send single-use password reset link via SMTP (`200`, non-enumerating) |
+| `POST` | `/api/v1/auth/reset-password` | Public | `auth` (IP) | Consume reset token (`GETDEL`) and update user password (`200`) |
 | `POST` | `/api/v1/links` | Optional | `anon_shorten` (IP) / `auth_shorten` (User) | Shorten URL (`Idempotency-Key` supported; custom alias & `expires_at` require auth) |
 | `GET` | `/api/v1/links` | Required | `auth_manage` (User) | List authenticated user's links (`?limit=20&offset=0`) |
 | `GET` | `/api/v1/links/{id}` | Required | `auth_manage` (User) | Get link details for owner |

@@ -63,6 +63,16 @@ func (r *fakeUserRepo) FindByID(_ context.Context, id string) (*domain.User, err
 	return &copied, nil
 }
 
+func (r *fakeUserRepo) UpdatePassword(_ context.Context, userID, passwordHash string) error {
+	u, ok := r.usersByID[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	u.PasswordHash = passwordHash
+	r.usersByEmail[u.Email] = u
+	return nil
+}
+
 type fakeSessionStore struct {
 	sessions  map[string]repository.SessionData
 	saveErr   error
@@ -275,5 +285,130 @@ func TestAuthService_RefreshAndLogoutFailOpen(t *testing.T) {
 	}
 	if _, err := svc.Refresh(ctx, refreshed.RefreshToken); !errors.Is(err, domain.ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken after logout, got %v", err)
+	}
+}
+
+type fakeResetTokenStore struct {
+	tokens     map[string]string
+	saveErr    error
+	consumeErr error
+}
+
+func newFakeResetTokenStore() *fakeResetTokenStore {
+	return &fakeResetTokenStore{tokens: make(map[string]string)}
+}
+
+func (s *fakeResetTokenStore) Save(_ context.Context, tokenHash, userID string, _ time.Duration) error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.tokens[tokenHash] = userID
+	return nil
+}
+
+func (s *fakeResetTokenStore) Consume(_ context.Context, tokenHash string) (string, error) {
+	if s.consumeErr != nil {
+		return "", s.consumeErr
+	}
+	userID, ok := s.tokens[tokenHash]
+	if !ok {
+		return "", domain.ErrInvalidToken
+	}
+	delete(s.tokens, tokenHash)
+	return userID, nil
+}
+
+type sentResetEmail struct {
+	toEmail  string
+	resetURL string
+	ttl      time.Duration
+}
+
+type fakePasswordResetMailer struct {
+	sent    []sentResetEmail
+	sendErr error
+}
+
+func (m *fakePasswordResetMailer) SendPasswordReset(_ context.Context, toEmail, resetURL string, ttl time.Duration) error {
+	if m.sendErr != nil {
+		return m.sendErr
+	}
+	m.sent = append(m.sent, sentResetEmail{toEmail: toEmail, resetURL: resetURL, ttl: ttl})
+	return nil
+}
+
+func TestAuthService_ForgotAndResetPassword(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeUserRepo()
+	sessions := newFakeSessionStore()
+	resetTokens := newFakeResetTokenStore()
+	mailer := &fakePasswordResetMailer{}
+
+	svc := newTestAuthService(repo, sessions)
+	svc.ConfigurePasswordReset(resetTokens, mailer, "http://localhost:8088", 15*time.Minute)
+
+	if _, err := svc.Register(ctx, "alice@example.com", "old-password-123"); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	// Invalid email syntax returns ValidationError.
+	var valErr *ValidationError
+	if err := svc.ForgotPassword(ctx, "not-an-email"); !errors.As(err, &valErr) {
+		t.Fatalf("expected ValidationError for invalid email, got %v", err)
+	}
+
+	// Unknown email returns nil without sending email (anti-enumeration).
+	if err := svc.ForgotPassword(ctx, "unknown@example.com"); err != nil {
+		t.Fatalf("expected nil for unknown email, got %v", err)
+	}
+	if len(mailer.sent) != 0 {
+		t.Fatalf("expected 0 emails sent for unknown email, got %d", len(mailer.sent))
+	}
+
+	// Mailer failure returns ErrEmailSendFailed.
+	mailer.sendErr = errors.New("smtp dial refused")
+	if err := svc.ForgotPassword(ctx, "alice@example.com"); !errors.Is(err, domain.ErrEmailSendFailed) {
+		t.Fatalf("expected ErrEmailSendFailed, got %v", err)
+	}
+	mailer.sendErr = nil
+	resetTokens.tokens = make(map[string]string)
+
+	// Known email sends reset link with token.
+	if err := svc.ForgotPassword(ctx, "ALICE@example.com"); err != nil {
+		t.Fatalf("ForgotPassword failed: %v", err)
+	}
+	if len(mailer.sent) != 1 {
+		t.Fatalf("expected 1 email sent, got %d", len(mailer.sent))
+	}
+	const prefix = "http://localhost:8088/reset-password?token="
+	if !strings.HasPrefix(mailer.sent[0].resetURL, prefix) {
+		t.Fatalf("unexpected resetURL: %q", mailer.sent[0].resetURL)
+	}
+	rawToken := strings.TrimPrefix(mailer.sent[0].resetURL, prefix)
+
+	// Short password rejected BEFORE consuming token.
+	if err := svc.ResetPassword(ctx, rawToken, "short"); !errors.As(err, &valErr) {
+		t.Fatalf("expected ValidationError for short password, got %v", err)
+	}
+	if len(resetTokens.tokens) != 1 {
+		t.Fatalf("expected token to remain unconsumed on validation error")
+	}
+
+	// Valid reset succeeds.
+	if err := svc.ResetPassword(ctx, rawToken, "new-password-456"); err != nil {
+		t.Fatalf("ResetPassword failed: %v", err)
+	}
+
+	// Replay fails with ErrInvalidToken.
+	if err := svc.ResetPassword(ctx, rawToken, "another-password-789"); !errors.Is(err, domain.ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken on token replay, got %v", err)
+	}
+
+	// Old password fails, new password succeeds.
+	if _, err := svc.Login(ctx, "alice@example.com", "old-password-123"); !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("expected old password to fail, got %v", err)
+	}
+	if _, err := svc.Login(ctx, "alice@example.com", "new-password-456"); err != nil {
+		t.Fatalf("expected new password to succeed, got %v", err)
 	}
 }

@@ -33,6 +33,12 @@ type Config struct {
 	DBMaxConns         int32
 	DBMinConns         int32
 	DBMaxConnLifetime  time.Duration
+	SMTPHost           string
+	SMTPPort           int
+	SMTPUsername       string
+	SMTPPassword       string
+	SMTPFrom           string
+	PasswordResetTTL   time.Duration
 }
 
 // Load parses and validates environment configuration.
@@ -48,6 +54,10 @@ func Load() (Config, error) {
 		DBMaxConns:        20,
 		DBMinConns:        4,
 		DBMaxConnLifetime: 30 * time.Minute,
+		SMTPHost:          getEnvOrDefault("SMTP_HOST", "mailpit"),
+		SMTPUsername:      strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
+		SMTPPassword:      os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:          getEnvOrDefault("SMTP_FROM", "no-reply@urlshortener.local"),
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -106,6 +116,15 @@ func Load() (Config, error) {
 		return Config{}, err
 	} else {
 		cfg.DBMinConns = int32(minConns)
+	}
+
+	if cfg.SMTPPort, err = parsePositiveIntEnv("SMTP_PORT", 1025); err != nil {
+		return Config{}, err
+	}
+	if resetTTLMinutes, err := parsePositiveIntEnv("PASSWORD_RESET_TTL_MINUTES", 15); err != nil {
+		return Config{}, err
+	} else {
+		cfg.PasswordResetTTL = time.Duration(resetTTLMinutes) * time.Minute
 	}
 
 	return cfg, nil

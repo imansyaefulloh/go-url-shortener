@@ -16,6 +16,7 @@ import (
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/config"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/handler"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/mailer"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/observability"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/repository"
@@ -146,7 +147,16 @@ func main() {
 
 	userRepo := repository.NewUserRepository(dbPool)
 	sessionStore := repository.NewSessionStore(redisClient)
+	resetTokenStore := repository.NewResetTokenStore(redisClient)
+	smtpMailer := mailer.NewSMTPMailer(mailer.SMTPConfig{
+		Host:     cfg.SMTPHost,
+		Port:     cfg.SMTPPort,
+		Username: cfg.SMTPUsername,
+		Password: cfg.SMTPPassword,
+		From:     cfg.SMTPFrom,
+	})
 	authSvc := service.NewAuthService(userRepo, sessionStore, cfg.JWTSecret, logger)
+	authSvc.ConfigurePasswordReset(resetTokenStore, smtpMailer, cfg.BaseURL, cfg.PasswordResetTTL)
 	authHandler := handler.NewAuthHandler(authSvc, cfg.CookieSecure, logger)
 
 	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, metrics, logger, cfg.BaseURL, cfg.AppEnv)

@@ -249,7 +249,7 @@ func TestValidation(t *testing.T) {
 	})
 
 	t.Run("Alias validation rejects all canonical reserved aliases case-insensitively", func(t *testing.T) {
-		reserved := []string{"api", "API", "login", "Register", "dashboard", "assets", "healthz", "readyz", "metrics", "favicon.ico", "robots.txt", "static", "app"}
+		reserved := []string{"api", "API", "login", "Register", "forgot-password", "Reset-Password", "dashboard", "assets", "healthz", "readyz", "metrics", "favicon.ico", "robots.txt", "static", "app"}
 		for _, alias := range reserved {
 			if err := service.ValidateAlias(alias); err == nil {
 				t.Fatalf("expected reserved alias %q to be rejected", alias)

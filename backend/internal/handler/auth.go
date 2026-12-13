@@ -25,6 +25,8 @@ type AuthService interface {
 	Login(ctx context.Context, email, password string) (*service.AuthResult, error)
 	Refresh(ctx context.Context, rawRefreshToken string) (*service.AuthResult, error)
 	Logout(ctx context.Context, rawRefreshToken string) error
+	ForgotPassword(ctx context.Context, email string) error
+	ResetPassword(ctx context.Context, rawToken, newPassword string) error
 }
 
 // AuthHandler handles registration, login, token refresh, and logout endpoints.
@@ -54,6 +56,19 @@ type authCredentialsRequest struct {
 type authResponse struct {
 	AccessToken string           `json:"access_token"`
 	User        service.AuthUser `json:"user"`
+}
+
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+type resetPasswordRequest struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
+}
+
+type messageResponse struct {
+	Message string `json:"message"`
 }
 
 // Register handles POST /api/v1/auth/register.
@@ -169,6 +184,73 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	h.clearRefreshCookie(w)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ForgotPassword handles POST /api/v1/auth/forgot-password.
+func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req forgotPasswordRequest
+	if !DecodeJSON(w, r, &req) {
+		return
+	}
+
+	if err := h.svc.ForgotPassword(r.Context(), req.Email); err != nil {
+		var valErr *service.ValidationError
+		if errors.As(err, &valErr) {
+			WriteError(w, r, http.StatusBadRequest, valErr.Code, valErr.Message)
+			return
+		}
+		if errors.Is(err, domain.ErrSessionStoreUnavailable) {
+			WriteError(w, r, http.StatusServiceUnavailable, "SESSION_STORE_UNAVAILABLE", "Session store is temporarily unavailable.")
+			return
+		}
+		if errors.Is(err, domain.ErrEmailSendFailed) {
+			WriteError(w, r, http.StatusServiceUnavailable, "EMAIL_DELIVERY_FAILED", "Unable to send reset email right now. Please try again shortly.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to process forgot password", slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to process password reset request.")
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, messageResponse{
+		Message: "If an account with that email exists, we've sent a password reset link.",
+	})
+}
+
+// ResetPassword handles POST /api/v1/auth/reset-password.
+func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	var req resetPasswordRequest
+	if !DecodeJSON(w, r, &req) {
+		return
+	}
+
+	if err := h.svc.ResetPassword(r.Context(), req.Token, req.NewPassword); err != nil {
+		var valErr *service.ValidationError
+		if errors.As(err, &valErr) {
+			WriteError(w, r, http.StatusBadRequest, valErr.Code, valErr.Message)
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidToken) {
+			WriteError(w, r, http.StatusBadRequest, "INVALID_RESET_TOKEN", "Reset link is invalid or has expired.")
+			return
+		}
+		if errors.Is(err, domain.ErrServiceBusy) {
+			w.Header().Set("Retry-After", "1")
+			WriteError(w, r, http.StatusServiceUnavailable, "SERVICE_BUSY", "Authentication service is temporarily busy. Please retry shortly.")
+			return
+		}
+		if errors.Is(err, domain.ErrSessionStoreUnavailable) {
+			WriteError(w, r, http.StatusServiceUnavailable, "SESSION_STORE_UNAVAILABLE", "Session store is temporarily unavailable.")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "failed to reset password", slog.Any("error", err))
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to reset password.")
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, messageResponse{
+		Message: "Password has been reset successfully. You can now log in.",
+	})
 }
 
 func (h *AuthHandler) setRefreshCookie(w http.ResponseWriter, token string) {

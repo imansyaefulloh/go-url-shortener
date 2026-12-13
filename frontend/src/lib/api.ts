@@ -23,6 +23,10 @@ export interface AuthResponse {
   user: AuthUser;
 }
 
+export interface MessageResponse {
+  message: string;
+}
+
 export interface ShortLink {
   id: string;
   code: string;
@@ -314,6 +318,30 @@ export const apiClient = {
     } finally {
       clearAuthState(true, true);
     }
+  },
+
+  async forgotPassword(email: string): Promise<ApiResult<MessageResponse>> {
+    return request<MessageResponse>(
+      '/api/v1/auth/forgot-password',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      },
+      { retryOn401: false },
+    );
+  },
+
+  async resetPassword(token: string, newPassword: string): Promise<ApiResult<MessageResponse>> {
+    return request<MessageResponse>(
+      '/api/v1/auth/reset-password',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, new_password: newPassword }),
+      },
+      { retryOn401: false },
+    );
   },
 
   async shorten(payload: CreateLinkPayload, idempotencyKey?: string): Promise<ApiResult<ShortLink>> {

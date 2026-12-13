@@ -94,3 +94,23 @@ func (r *UserRepository) FindByID(ctx context.Context, id string) (*domain.User,
 	}
 	return &u, nil
 }
+
+// UpdatePassword updates a user's password hash, returning domain.ErrUserNotFound if missing.
+func (r *UserRepository) UpdatePassword(ctx context.Context, userID, passwordHash string) error {
+	qCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	const query = `
+		UPDATE users
+		SET password_hash = $1
+		WHERE id = $2
+	`
+	tag, err := r.pool.Exec(qCtx, query, passwordHash, userID)
+	if err != nil {
+		return fmt.Errorf("update user password: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}

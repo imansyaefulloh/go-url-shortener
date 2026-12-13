@@ -52,3 +52,8 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER:?GF_SECURITY_ADMIN_USER is required in prod}
       GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD is required in prod}
+
+  mailpit:
+    ports: !reset
+      - "127.0.0.1:8025:8025"
+    mem_limit: 64m

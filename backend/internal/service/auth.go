@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 
@@ -44,6 +45,18 @@ type UserRepo interface {
 	Create(ctx context.Context, user *domain.User) error
 	FindByEmail(ctx context.Context, email string) (*domain.User, error)
 	FindByID(ctx context.Context, id string) (*domain.User, error)
+	UpdatePassword(ctx context.Context, userID, passwordHash string) error
+}
+
+// ResetTokenStore defines Redis single-use password reset token operations.
+type ResetTokenStore interface {
+	Save(ctx context.Context, tokenHash, userID string, ttl time.Duration) error
+	Consume(ctx context.Context, tokenHash string) (string, error)
+}
+
+// PasswordResetMailer delivers password reset emails.
+type PasswordResetMailer interface {
+	SendPasswordReset(ctx context.Context, toEmail, resetURL string, ttl time.Duration) error
 }
 
 // SessionStore defines Redis refresh session operations needed by AuthService.
@@ -76,6 +89,10 @@ type AccessClaims struct {
 type AuthService struct {
 	repo                 UserRepo
 	sessions             SessionStore
+	resetTokens          ResetTokenStore
+	mailer               PasswordResetMailer
+	baseURL              string
+	resetTokenTTL        time.Duration
 	jwtSecret            []byte
 	logger               *slog.Logger
 	argon2Sem            chan struct{}
@@ -97,6 +114,17 @@ func NewAuthService(repo UserRepo, sessions SessionStore, jwtSecret string, logg
 		argon2AcquireTimeout: argon2AcquireTimeout,
 		now:                  func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// ConfigurePasswordReset wires the Redis reset token store, SMTP mailer, and reset link TTL.
+func (s *AuthService) ConfigurePasswordReset(tokens ResetTokenStore, mailer PasswordResetMailer, baseURL string, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	s.resetTokens = tokens
+	s.mailer = mailer
+	s.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	s.resetTokenTTL = ttl
 }
 
 // Register creates a new user account and issues an access JWT and refresh token.
@@ -190,6 +218,74 @@ func (s *AuthService) Logout(ctx context.Context, rawRefreshToken string) error 
 	}
 	if err := s.sessions.Delete(ctx, HashRefreshToken(rawRefreshToken)); err != nil {
 		s.logger.WarnContext(ctx, "failed to delete refresh session during logout; failing open", slog.Any("error", err))
+	}
+	return nil
+}
+
+// ForgotPassword generates a single-use reset token and sends a reset link if the account exists.
+// For unknown emails, it returns nil to avoid leaking registered addresses.
+func (s *AuthService) ForgotPassword(ctx context.Context, email string) error {
+	normEmail, err := validateEmail(email)
+	if err != nil {
+		return err
+	}
+	if s.resetTokens == nil || s.mailer == nil {
+		return domain.ErrEmailSendFailed
+	}
+
+	user, err := s.repo.FindByEmail(ctx, normEmail)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil
+		}
+		return err
+	}
+
+	rawToken, err := generateRefreshToken()
+	if err != nil {
+		return fmt.Errorf("generate password reset token: %w", err)
+	}
+	if err := s.resetTokens.Save(ctx, HashRefreshToken(rawToken), user.ID, s.resetTokenTTL); err != nil {
+		return err
+	}
+
+	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.baseURL, url.QueryEscape(rawToken))
+	if err := s.mailer.SendPasswordReset(ctx, user.Email, resetURL, s.resetTokenTTL); err != nil {
+		s.logger.ErrorContext(ctx, "failed to deliver password reset email", slog.Any("error", err))
+		return domain.ErrEmailSendFailed
+	}
+	return nil
+}
+
+// ResetPassword validates the new password, hashes it, atomically consumes the reset token, and updates the user's password.
+func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
+	trimmedToken := strings.TrimSpace(rawToken)
+	if trimmedToken == "" {
+		return domain.ErrInvalidToken
+	}
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
+	if s.resetTokens == nil {
+		return domain.ErrSessionStoreUnavailable
+	}
+
+	// Hash before consuming the token so Argon2id semaphore saturation (503) does not burn a valid token.
+	newHash, err := s.hashPassword(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+
+	userID, err := s.resetTokens.Consume(ctx, HashRefreshToken(trimmedToken))
+	if err != nil {
+		return err
+	}
+
+	if err := s.repo.UpdatePassword(ctx, userID, newHash); err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return domain.ErrInvalidToken
+		}
+		return err
 	}
 	return nil
 }

@@ -110,4 +110,29 @@ func TestLoad_DevelopmentDefaultsAndValidation(t *testing.T) {
 			t.Fatal("expected error for RL_REDIRECT_RPM=0")
 		}
 	})
+
+	t.Run("loads SMTP defaults and validates SMTP_PORT and PASSWORD_RESET_TTL_MINUTES", func(t *testing.T) {
+		setBaseEnv(t)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+		if cfg.SMTPHost != "mailpit" || cfg.SMTPPort != 1025 || cfg.SMTPFrom != "no-reply@urlshortener.local" {
+			t.Fatalf("unexpected SMTP defaults: %+v", cfg)
+		}
+		if cfg.PasswordResetTTL.Minutes() != 15 {
+			t.Fatalf("expected 15m PasswordResetTTL, got %v", cfg.PasswordResetTTL)
+		}
+
+		t.Setenv("SMTP_PORT", "0")
+		if _, err := config.Load(); err == nil {
+			t.Fatal("expected error for SMTP_PORT=0")
+		}
+
+		t.Setenv("SMTP_PORT", "1025")
+		t.Setenv("PASSWORD_RESET_TTL_MINUTES", "0")
+		if _, err := config.Load(); err == nil {
+			t.Fatal("expected error for PASSWORD_RESET_TTL_MINUTES=0")
+		}
+	})
 }

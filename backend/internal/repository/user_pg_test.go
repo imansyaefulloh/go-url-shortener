@@ -98,4 +98,20 @@ func TestUserRepository_Integration(t *testing.T) {
 	if _, err := repo.FindByID(ctx, "99999999-9999-4999-8999-999999999999"); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("expected ErrUserNotFound for missing ID, got %v", err)
 	}
+
+	const newHash = "$argon2id$v=19$m=19456,t=2,p=1$bmV3c2FsdA$bmV3aGFzaA"
+	if err := repo.UpdatePassword(ctx, userID, newHash); err != nil {
+		t.Fatalf("UpdatePassword failed: %v", err)
+	}
+	updated, err := repo.FindByID(ctx, userID)
+	if err != nil {
+		t.Fatalf("FindByID after UpdatePassword failed: %v", err)
+	}
+	if updated.PasswordHash != newHash {
+		t.Fatalf("expected updated password hash %q, got %q", newHash, updated.PasswordHash)
+	}
+
+	if err := repo.UpdatePassword(ctx, "99999999-9999-4999-8999-999999999999", newHash); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for missing ID on UpdatePassword, got %v", err)
+	}
 }

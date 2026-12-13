@@ -49,6 +49,8 @@ func NewPublicRouter(deps PublicRouterDeps) chi.Router {
 
 	r.With(deps.LimitAuth).Post("/api/v1/auth/register", deps.AuthHandler.Register)
 	r.With(deps.LimitAuth).Post("/api/v1/auth/login", deps.AuthHandler.Login)
+	r.With(deps.LimitAuth).Post("/api/v1/auth/forgot-password", deps.AuthHandler.ForgotPassword)
+	r.With(deps.LimitAuth).Post("/api/v1/auth/reset-password", deps.AuthHandler.ResetPassword)
 	r.With(deps.LimitRefresh).Post("/api/v1/auth/refresh", deps.AuthHandler.Refresh)
 	r.With(deps.LimitRefresh).Post("/api/v1/auth/logout", deps.AuthHandler.Logout)
 

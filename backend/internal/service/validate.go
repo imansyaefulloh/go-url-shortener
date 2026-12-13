@@ -20,18 +20,20 @@ const (
 var (
 	aliasRegex      = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
 	reservedAliases = map[string]struct{}{
-		"api":         {},
-		"login":       {},
-		"register":    {},
-		"dashboard":   {},
-		"assets":      {},
-		"healthz":     {},
-		"readyz":      {},
-		"metrics":     {},
-		"favicon.ico": {},
-		"robots.txt":  {},
-		"static":      {},
-		"app":         {},
+		"api":             {},
+		"login":           {},
+		"register":        {},
+		"forgot-password": {},
+		"reset-password":  {},
+		"dashboard":       {},
+		"assets":          {},
+		"healthz":         {},
+		"readyz":          {},
+		"metrics":         {},
+		"favicon.ico":     {},
+		"robots.txt":      {},
+		"static":          {},
+		"app":             {},
 	}
 )
 
