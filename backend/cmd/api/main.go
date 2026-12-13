@@ -11,14 +11,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/imansyaefulloh/url-shortener/backend/internal/config"
-	"github.com/imansyaefulloh/url-shortener/backend/internal/domain"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/handler"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/middleware"
+	"github.com/imansyaefulloh/url-shortener/backend/internal/observability"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/repository"
 	"github.com/imansyaefulloh/url-shortener/backend/internal/service"
 )
@@ -131,9 +130,18 @@ func main() {
 		}
 	}()
 
+	metrics, err := observability.NewMetrics(
+		observability.NewRedisDirtySetReader(redisClient),
+		observability.NewPgxPoolStatsProvider(dbPool),
+	)
+	if err != nil {
+		logger.Error("failed to initialize metrics", "error", err)
+		os.Exit(1)
+	}
+
 	linkRepo := repository.NewLinkRepository(dbPool)
 	linkCache := repository.NewLinkCache(redisClient)
-	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, domain.NopMetrics{}, logger)
+	clickFlusher := service.NewClickFlusher(redisClient, linkRepo, metrics, logger)
 	clickFlusher.Start()
 
 	userRepo := repository.NewUserRepository(dbPool)
@@ -141,7 +149,7 @@ func main() {
 	authSvc := service.NewAuthService(userRepo, sessionStore, cfg.JWTSecret, logger)
 	authHandler := handler.NewAuthHandler(authSvc, cfg.CookieSecure, logger)
 
-	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, domain.NopMetrics{}, logger, cfg.BaseURL, cfg.AppEnv)
+	linkSvc := service.NewLinkService(linkRepo, linkCache, clickFlusher, metrics, logger, cfg.BaseURL, cfg.AppEnv)
 	linkHandler := handler.NewLinkHandler(linkSvc, cfg.BaseURL, logger)
 	healthHandler := handler.NewHealthHandler(dbPool, redisPinger{client: redisClient})
 
@@ -152,41 +160,36 @@ func main() {
 		AuthRPM:        cfg.RLAuthRPM,
 		AuthRefreshRPM: cfg.RLAuthRefreshRPM,
 		AuthManageRPM:  cfg.RLAuthManageRPM,
-	}, domain.NopMetrics{}, logger)
-	idempotency := middleware.NewIdempotency(redisClient, domain.NopMetrics{}, logger)
+	}, metrics, logger)
+	idempotency := middleware.NewIdempotency(redisClient, metrics, logger)
 
-	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP(cfg.TrustedProxyCIDRs))
-	r.Use(middleware.RequestLogger(logger))
-	r.Use(middleware.SecurityHeaders)
-	r.Use(middleware.CORS(cfg.CORSAllowedOrigins))
-	r.Use(middleware.BodySizeLimit(middleware.MaxBodyBytes))
-
-	r.Get("/healthz", healthHandler.Healthz)
-	r.Get("/readyz", healthHandler.Readyz)
-
-	r.With(rateLimiter.LimitByIP("auth", cfg.RLAuthRPM)).Post("/api/v1/auth/register", authHandler.Register)
-	r.With(rateLimiter.LimitByIP("auth", cfg.RLAuthRPM)).Post("/api/v1/auth/login", authHandler.Login)
-	r.With(rateLimiter.LimitByIP("auth_refresh", cfg.RLAuthRefreshRPM)).Post("/api/v1/auth/refresh", authHandler.Refresh)
-	r.With(rateLimiter.LimitByIP("auth_refresh", cfg.RLAuthRefreshRPM)).Post("/api/v1/auth/logout", authHandler.Logout)
-
-	r.With(
-		middleware.AuthParse(authSvc),
-		rateLimiter.LimitShorten(),
-		middleware.AuthRejectInvalid,
-		idempotency.Middleware,
-	).Post("/api/v1/links", linkHandler.Create)
-
-	r.Group(func(pr chi.Router) {
-		pr.Use(middleware.RequireAuth(authSvc))
-		pr.Use(rateLimiter.LimitByUser("auth_manage", cfg.RLAuthManageRPM))
-		pr.Get("/api/v1/links", linkHandler.List)
-		pr.Get("/api/v1/links/{id}", linkHandler.Get)
-		pr.Delete("/api/v1/links/{id}", linkHandler.Delete)
+	r := handler.NewPublicRouter(handler.PublicRouterDeps{
+		Logger:            logger,
+		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		CORSAllowed:       cfg.CORSAllowedOrigins,
+		HealthHandler:     healthHandler,
+		AuthHandler:       authHandler,
+		LinkHandler:       linkHandler,
+		AuthVerifier:      authSvc,
+		LimitAuth:         rateLimiter.LimitByIP("auth", cfg.RLAuthRPM),
+		LimitRefresh:      rateLimiter.LimitByIP("auth_refresh", cfg.RLAuthRefreshRPM),
+		LimitShorten:      rateLimiter.LimitShorten(),
+		LimitManage:       rateLimiter.LimitByUser("auth_manage", cfg.RLAuthManageRPM),
+		LimitRedirect:     rateLimiter.LimitByIP("redirect", cfg.RLRedirectRPM),
+		Idempotency:       idempotency.Middleware,
+		MetricsMiddleware: metrics.HTTPMiddleware,
 	})
 
-	r.With(rateLimiter.LimitByIP("redirect", cfg.RLRedirectRPM)).Get("/{code}", linkHandler.Redirect)
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", metrics.Handler())
+	metricsSrv := &http.Server{
+		Addr:              ":" + cfg.MetricsPort,
+		Handler:           metricsMux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -200,13 +203,18 @@ func main() {
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		logger.Info("api server starting", "port", cfg.Port, "env", cfg.AppEnv)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
-		close(errCh)
+	}()
+	go func() {
+		logger.Info("metrics server starting", "port", cfg.MetricsPort)
+		if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
 	}()
 
 	select {
@@ -218,11 +226,16 @@ func main() {
 	case <-sigCtx.Done():
 		logger.Info("shutdown signal received")
 		runShutdown(logger, shutdownHooks{
-			shutdownHTTP: srv.Shutdown,
-			stopWorkers:  clickFlusher.StopWorkers,
-			drainClicks:  clickFlusher.DrainClicks,
-			closeRedis:   closeRedis,
-			closeDB:      closeDB,
+			shutdownHTTP: func(ctx context.Context) error {
+				err1 := srv.Shutdown(ctx)
+				err2 := metricsSrv.Shutdown(ctx)
+				err3 := metrics.Shutdown(ctx)
+				return errors.Join(err1, err2, err3)
+			},
+			stopWorkers: clickFlusher.StopWorkers,
+			drainClicks: clickFlusher.DrainClicks,
+			closeRedis:  closeRedis,
+			closeDB:     closeDB,
 		})
 	}
 }

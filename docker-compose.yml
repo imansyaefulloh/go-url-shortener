@@ -61,6 +61,7 @@ services:
       context: ./backend
     expose:
       - "8080"
+      - "9091"
     environment:
       APP_ENV: ${APP_ENV:-development}
       BASE_URL: ${BASE_URL:-http://localhost:8088}
