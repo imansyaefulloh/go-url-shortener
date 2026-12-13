@@ -1,11 +1,10 @@
 import { AuthProvider } from './lib/auth';
+import { AppRouter } from './routes/AppRouter';
 
 export default function App() {
   return (
     <AuthProvider>
-      <main className="min-h-screen p-6">
-        <h1 className="text-xl font-semibold">URL Shortener</h1>
-      </main>
+      <AppRouter />
     </AuthProvider>
   );
 }

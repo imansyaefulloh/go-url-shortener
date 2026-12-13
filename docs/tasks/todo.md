@@ -234,10 +234,10 @@ Source plan: [docs/tasks/plan.md](./plan.md) | Source spec: [docs/SPEC.md](../SP
 ### Task 13: Build Home (quick-shorten) & Login/Register pages + tests
 **Description:** Implement the router layout, public Home page (anonymous quick-shorten form generating/holding `idempotencyKey` via `generateUUID()`, disabling submit with `isSubmitting` while in flight, `try/catch` displaying network errors, and rotating on `201` or input edit, copy-to-clipboard, 7-day TTL notice), Login & Register pages, and Vitest + React Testing Library tests (`HomePage.test.tsx` & `AuthPages.test.tsx`).
 **Acceptance criteria:**
-- [ ] Visitors can shorten a URL on `/` without logging in and copy the resulting short URL.
-- [ ] Users can register or log in and are redirected to `/dashboard` (tested in `AuthPages.test.tsx`).
+- [x] Visitors can shorten a URL on `/` without logging in and copy the resulting short URL.
+- [x] Users can register or log in and are redirected to `/dashboard` (tested in `AuthPages.test.tsx`).
 **Verification (PowerShell 5.1):**
-- [ ] Tests pass: `Set-Location frontend; npm test -- --run; Set-Location ..`
+- [x] Tests pass: `Set-Location frontend; npm test -- --run; Set-Location ..`
 **Dependencies:** Task 12
 **Files likely touched:**
 - `frontend/src/routes/AppRouter.tsx`
